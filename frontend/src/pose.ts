@@ -35,8 +35,10 @@ export function drawPose(
   keypoints: number[][] | null,
   box: { x: number; y: number; width: number; height: number },
   highlight: number[] = [],
+  dim = false,
 ) {
   if (!keypoints) return
+  const alpha = dim ? 0.35 : 1
   const scale = Math.max(1.5, box.width / 320)
   const at = (i: number) => [box.x + keypoints[i][0] * box.width, box.y + keypoints[i][1] * box.height]
 
@@ -46,13 +48,13 @@ export function drawPose(
     const [x2, y2] = at(b)
     ctx.strokeStyle = colour(Math.min(keypoints[a][2], keypoints[b][2]))
     ctx.lineWidth = scale * 1.6
-    ctx.globalAlpha = 0.9
+    ctx.globalAlpha = 0.9 * alpha
     ctx.beginPath()
     ctx.moveTo(x1, y1)
     ctx.lineTo(x2, y2)
     ctx.stroke()
   }
-  ctx.globalAlpha = 1
+  ctx.globalAlpha = alpha
   for (const i of POINTS) {
     const [x, y] = at(i)
     const emphasised = highlight.includes(i)
@@ -64,4 +66,5 @@ export function drawPose(
     ctx.fill()
     ctx.stroke()
   }
+  ctx.globalAlpha = 1
 }

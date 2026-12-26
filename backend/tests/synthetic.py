@@ -16,7 +16,8 @@ TOSS_WRIST = [(0.0, (50, 200)), (0.8, (40, 215)), (1.1, (60, -230)), (1.4, (40, 
 KNEE_FORWARD = [(0.0, 0), (0.85, 0), (1.15, 45), (1.45, 0)]
 HIP_DROP = [(0.0, 0), (0.85, 0), (1.15, 35), (1.45, 0)]
 
-TRUE_TIMES = {"trophy": 1.1, "racket_drop": 1.38, "contact": 1.48}
+# The wrist peaks at 1.48 s; the ball is struck about 33 ms later (serve.WRIST_PEAK_TO_CONTACT_S).
+TRUE_TIMES = {"trophy": 1.1, "racket_drop": 1.38, "contact": 1.513}
 
 
 def _interp(keys, t):

@@ -5,6 +5,7 @@ analysis id, so it can move to a dedicated queue (RQ, Celery, Arq) without chang
 """
 
 import logging
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -22,7 +23,13 @@ from app.pipeline.video import VideoError
 log = logging.getLogger(__name__)
 
 _executor: ThreadPoolExecutor | None = None
-_estimator_factory = lambda: MediaPipePoseEstimator(get_settings().pose_model_path)  # noqa: E731
+def _default_estimator() -> MediaPipePoseEstimator:
+    settings = get_settings()
+    workers = settings.pose_workers or min(4, max(1, (os.cpu_count() or 2) // 2))
+    return MediaPipePoseEstimator(settings.pose_model_path, workers=workers)
+
+
+_estimator_factory = _default_estimator
 
 
 def set_estimator_factory(factory) -> None:

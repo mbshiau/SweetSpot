@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, STAGE_LABELS, type Analysis, type PoseData } from '../api'
+import { api, STAGE_LABELS, type Analysis, type Metric, type PoseData } from '../api'
 import { ComingSoon, MetricsPanel, MotionChart, PhaseStrip, QualityPanel } from '../components/AnalysisPanels'
 import { Badge, Card, ConfidenceBadge, ProgressBar } from '../components/ui'
 import { buttonPrimary, buttonSecondary, formatTime } from '../format'
@@ -109,6 +109,16 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
   const serve = result.serves[serveIndex] ?? null
   const seek = (t: number) => player.current?.seek(t)
   const highlight = useMemo(() => (result.handedness ? ARM[result.handedness.side] : []), [result.handedness])
+  const [selection, setSelection] = useState<[number | null, number | null]>(analysis.segment ?? [null, null])
+  const [focusKey, setFocusKey] = useState<string | null>(null)
+  const focus = serve?.metrics.find((m) => m.key === focusKey) ?? null
+  const showMetric = (metric: Metric) => {
+    setFocusKey(metric.key)
+    const g = metric.geometry
+    const frame = g?.kind === 'duration' ? g.from_frame : metric.frame
+    const t = pose ? pose.times[frame] + 0.25 / pose.fps : metric.time
+    player.current?.show(t)
+  }
 
   return (
     <div className="space-y-6">
@@ -142,6 +152,8 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
         </div>
       </div>
 
+      {analysis.segment && <SegmentNotice analysis={analysis} />}
+
       {result.warnings.map((w) => (
         <p key={w} className="rounded-lg border border-moderate/30 bg-moderate/10 px-4 py-3 text-sm text-moderate">{w}</p>
       ))}
@@ -154,6 +166,9 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
             pose={pose}
             phases={serve?.phases ?? []}
             window={serve ? [serve.start_time, serve.end_time] : null}
+            selection={selection}
+            focus={focus}
+            onClearFocus={() => setFocusKey(null)}
             highlight={highlight}
             onTimeChange={setTime}
           />
@@ -177,20 +192,29 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
             </Card>
           )}
           <QualityPanel quality={result.quality} />
-          <SegmentPicker analysis={analysis} player={player} />
+          <SegmentPicker analysis={analysis} player={player} selection={selection} onChange={setSelection} />
         </div>
       </div>
 
       {serve ? (
         <>
-          <MetricsPanel serve={serve} onSeek={seek} />
+          <MetricsPanel serve={serve} onSeek={seek} focused={focusKey} onFocus={showMetric} />
           <MotionChart serve={serve} time={time} onSeek={seek} />
         </>
       ) : (
         <Card title="No serve detected">
           <p className="text-sm text-soft">
-            SweetSpot could not find a serve in this video automatically. Use <strong>Analyse a segment</strong> to
-            mark where the serve starts and ends, then run the analysis again.
+            {analysis.segment ? (
+              <>
+                There is no serve in the selected segment, so nothing was measured. Mark a segment that covers a
+                whole serve, from the toss to the follow-through, or analyse the whole video.
+              </>
+            ) : (
+              <>
+                SweetSpot could not find a serve in this video automatically. Use <strong>Analyse a segment</strong>{' '}
+                to mark where the serve starts and ends, then run the analysis again.
+              </>
+            )}
           </p>
         </Card>
       )}
@@ -208,20 +232,18 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
   )
 }
 
-function SegmentPicker({ analysis, player }: { analysis: Analysis; player: RefObject<PlayerHandle | null> }) {
+// A serve takes roughly 2-4 seconds from the toss to the follow-through.
+const SHORT_SEGMENT_S = 2
+
+function useReanalyze(analysis: Analysis) {
   const navigate = useNavigate()
-  const [start, setStart] = useState<number | null>(analysis.segment?.[0] ?? null)
-  const [end, setEnd] = useState<number | null>(analysis.segment?.[1] ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const valid = start !== null && end !== null && end - start >= 0.5
-
-  const run = async () => {
-    if (!valid) return
+  const run = async (segment?: [number, number]) => {
     setBusy(true)
     setError(null)
     try {
-      const next = await api.reanalyze(analysis.id, start!, end!)
+      const next = await api.reanalyze(analysis.id, segment)
       navigate(`/analysis/${next.id}`)
     } catch (e) {
       setError((e as Error).message)
@@ -229,27 +251,76 @@ function SegmentPicker({ analysis, player }: { analysis: Analysis; player: RefOb
       setBusy(false)
     }
   }
+  return { run, busy, error }
+}
+
+function SegmentNotice({ analysis }: { analysis: Analysis }) {
+  const { run, busy, error } = useReanalyze(analysis)
+  const [start, end] = analysis.segment!
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-chart-2/40 bg-chart-2/10 px-4 py-3">
+      <p className="text-sm text-fg">
+        This analysis only covers{' '}
+        <span className="font-mono">{formatTime(start)}–{formatTime(end)}</span> ({(end - start).toFixed(1)} s) of
+        the video, marked in blue on the timeline.
+        {error && <span className="ml-2 text-low">{error}</span>}
+      </p>
+      <button className={buttonSecondary} disabled={busy} onClick={() => run()}>
+        {busy ? 'Starting…' : 'Analyse whole video'}
+      </button>
+    </div>
+  )
+}
+
+function SegmentPicker({ analysis, player, selection, onChange }: {
+  analysis: Analysis
+  player: RefObject<PlayerHandle | null>
+  selection: [number | null, number | null]
+  onChange: (selection: [number | null, number | null]) => void
+}) {
+  const { run, busy, error } = useReanalyze(analysis)
+  const [start, end] = selection
+  const length = start !== null && end !== null ? end - start : null
+  const valid = length !== null && length >= 0.5
+  const now = () => player.current?.currentTime() ?? 0
 
   return (
     <Card title="Analyse a segment" aside={<Badge level="unknown">Manual</Badge>}>
       <p className="mb-3 text-xs text-muted">
-        If the serve was missed or another movement was picked up, pause the video at the start and end of the
-        serve and mark them here.
+        If the serve was missed or another movement was picked up, pause the video just before the toss and mark
+        the start, then pause after the follow-through and mark the end. The selection shows in blue on the
+        timeline.
       </p>
       <div className="grid grid-cols-2 gap-2">
-        <button className={buttonSecondary} onClick={() => setStart(player.current?.currentTime() ?? 0)}>
+        <button className={buttonSecondary} onClick={() => onChange([now(), end])}>
           Start {start !== null && <span className="font-mono text-xs text-accent-fg">{formatTime(start)}</span>}
         </button>
-        <button className={buttonSecondary} onClick={() => setEnd(player.current?.currentTime() ?? 0)}>
+        <button className={buttonSecondary} onClick={() => onChange([start, now()])}>
           End {end !== null && <span className="font-mono text-xs text-accent-fg">{formatTime(end)}</span>}
         </button>
       </div>
-      {start !== null && end !== null && !valid && (
+      {length !== null && !valid && (
         <p className="mt-2 text-xs text-moderate">The end must be at least half a second after the start.</p>
       )}
-      <button className={`${buttonPrimary} mt-3 w-full`} disabled={!valid || busy} onClick={run}>
+      {valid && length < SHORT_SEGMENT_S && (
+        <p className="mt-2 text-xs text-moderate">
+          This selection is only {length.toFixed(1)} s long. A serve usually takes 2–4 seconds from the toss to the
+          follow-through, so it may not contain a whole serve.
+        </p>
+      )}
+      <button className={`${buttonPrimary} mt-3 w-full`} disabled={!valid || busy} onClick={() => run([start!, end!])}>
         {busy ? 'Starting…' : 'Re-run analysis on segment'}
       </button>
+      {(start !== null || end !== null) && (
+        <button className="mt-2 w-full text-xs text-muted hover:text-fg" onClick={() => onChange([null, null])}>
+          Clear selection
+        </button>
+      )}
+      {analysis.segment && (
+        <button className={`${buttonSecondary} mt-2 w-full`} disabled={busy} onClick={() => run()}>
+          Analyse whole video instead
+        </button>
+      )}
       {error && <p className="mt-2 text-xs text-low">{error}</p>}
     </Card>
   )

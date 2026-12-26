@@ -91,13 +91,16 @@ def get_analysis(analysis_id: str, session: Session = Depends(get_session)) -> A
 
 @router.post("/analyses/{analysis_id}/reanalyze", response_model=AnalysisOut, status_code=201)
 def reanalyze(analysis_id: str, body: ReanalyzeRequest, session: Session = Depends(get_session)) -> AnalysisOut:
-    """Analyse a user-selected part of the same video, for when automatic serve detection needs help."""
+    """Analyse the same video again: a user-selected part of it, or (with no segment) the whole video."""
     source = _get(session, analysis_id)
-    if body.start_s >= source.video.duration_s:
-        raise HTTPException(400, "The segment starts after the end of the video.")
-    analysis = Analysis(
-        video=source.video, segment_start_s=body.start_s, segment_end_s=min(body.end_s, source.video.duration_s)
-    )
+    if body.start_s is None:
+        analysis = Analysis(video=source.video)
+    else:
+        if body.start_s >= source.video.duration_s:
+            raise HTTPException(400, "The segment starts after the end of the video.")
+        analysis = Analysis(
+            video=source.video, segment_start_s=body.start_s, segment_end_s=min(body.end_s, source.video.duration_s)
+        )
     session.add(analysis)
     session.commit()
     worker.enqueue(analysis.id)

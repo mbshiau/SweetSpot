@@ -43,6 +43,24 @@ def body_scale(seq: PoseSequence) -> float:
     return float(np.median(lengths)) if len(lengths) else float("nan")
 
 
+def local_body_scale(seq: PoseSequence, window_s: float = 1.5) -> np.ndarray:
+    """Per-frame body size: the median torso length within window_s seconds of each frame.
+
+    Players move toward and away from the camera between serves, so a single size for the whole video makes
+    movements far from the camera look smaller and slower than they are.
+    """
+    lengths = torso_length(seq.pixels())
+    lengths[~(np.isfinite(lengths) & (lengths > 1))] = np.nan
+    overall = body_scale(seq)
+    radius = max(1, int(round(window_s * seq.fps)))
+    out = np.full(seq.n, overall)
+    for i in range(seq.n):
+        window = lengths[max(0, i - radius) : i + radius + 1]
+        if np.isfinite(window).sum() >= 3:
+            out[i] = np.nanmedian(window)
+    return out
+
+
 def speed(points: np.ndarray, fps: float) -> np.ndarray:
     """Per-frame speed of a (N, 2) trajectory, in input units per second. Index i is the speed into frame i."""
     out = np.full(len(points), np.nan)

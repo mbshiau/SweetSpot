@@ -3,7 +3,7 @@ import pytest
 
 from app.pipeline import quality, serve
 from app.pipeline.geometry import joint_angle
-from app.pipeline.pose import smooth
+from app.pipeline.pose import LM, SWAP_GROUPS, fix_side_swaps, flag_collapsed_elbows, remove_glitches, smooth
 
 from tests.synthetic import TRUE_TIMES, make_sequence
 
@@ -55,6 +55,14 @@ def test_serve_phases_and_measurements(fps):
     assert metrics["contact_elbow_angle"]["confidence"]["level"] == "high"
 
 
+@pytest.mark.parametrize("fps, frames_after_peak", [(30.0, 1), (60.0, 2), (120.0, 4)])
+def test_contact_is_just_after_the_wrist_peak(fps, frames_after_peak):
+    seq = smooth(make_sequence(fps=fps, noise_px=0))
+    contact = next(p for p in serve.analyze_serves(seq, "side")["serves"][0]["phases"] if p["key"] == "contact")
+    wrist_peak = int(np.argmin(seq.pixels()[:, LM.RIGHT_WRIST, 1]))
+    assert contact["frame"] - wrist_peak == frames_after_peak
+
+
 def test_front_view_lowers_confidence_of_knee_bend():
     seq = smooth(make_sequence())
     side = {m["key"]: m for m in serve.analyze_serves(seq, "side")["serves"][0]["metrics"]}
@@ -86,3 +94,100 @@ def test_no_player_detected():
     seq.visibility[:] = 0
     result = serve.analyze_serves(seq, "unknown")
     assert result["serves"] == []
+
+
+def test_caught_toss_is_not_counted_as_a_serve():
+    seq = make_sequence()
+    # After the swing, keep the tossing hand above the head, as when the player catches the ball.
+    # Blend gradually from the real path to the raised position so the hand never jumps.
+    blend = np.clip((seq.times - TRUE_TIMES["trophy"]) / 0.4, 0, 1)[:, None]
+    raised = seq.xy[:, LM.NOSE] - np.array([0.0, 0.08])
+    seq.xy[:, LM.LEFT_WRIST] = (1 - blend) * seq.xy[:, LM.LEFT_WRIST] + blend * raised
+    result = serve.analyze_serves(smooth(seq), "side")
+    assert result["serves"] == []
+    assert any("caught" in w for w in result["warnings"])
+
+
+def test_speeds_do_not_depend_on_distance_from_camera():
+    near = make_sequence()
+    far = make_sequence()
+    # Shrink the player to 70% around their own position, as if standing further back.
+    centre = np.nanmean(far.xy[:, :], axis=1, keepdims=True)
+    far.xy = centre + 0.7 * (far.xy - centre)
+    a = serve.analyze_serves(smooth(near), "side")["serves"]
+    b = serve.analyze_serves(smooth(far), "side")["serves"]
+    assert len(a) == len(b) == 1
+    assert a[0]["contact_time"] == pytest.approx(b[0]["contact_time"], abs=0.05)
+
+
+def test_left_right_swaps_from_the_pose_model_are_undone():
+    clean = make_sequence()
+    swapped = make_sequence()
+    pairs = SWAP_GROUPS[1]  # shoulders, arms and hands
+    left = [a for a, _ in pairs]
+    right = [b for _, b in pairs]
+    # The model swaps the arms for a single frame at the racket drop and for three frames after contact.
+    for frame in [int(1.3 * 60), *range(int(1.6 * 60), int(1.6 * 60) + 3)]:
+        swapped.xy[frame, left + right] = swapped.xy[frame, right + left]
+    fixed = fix_side_swaps(swapped)
+    np.testing.assert_allclose(fixed.xy[:, left + right], clean.xy[:, left + right])
+
+
+def test_single_frame_joint_glitches_are_removed_without_touching_real_movement():
+    clean = make_sequence(noise_px=0.0)
+    glitched = make_sequence(noise_px=0.0)
+    glitch = int(1.3 * 60)  # the racket drop
+    # The model snaps the hitting elbow onto another body part (the far hip) for one frame.
+    glitched.xy[glitch, LM.RIGHT_ELBOW] = glitched.xy[glitch, LM.LEFT_HIP]
+    fixed = remove_glitches(glitched)
+    assert np.linalg.norm((fixed.xy[glitch, LM.RIGHT_ELBOW] - clean.xy[glitch, LM.RIGHT_ELBOW]) * [720, 1280]) < 10
+    assert fixed.visibility[glitch, LM.RIGHT_ELBOW] < clean.visibility[glitch, LM.RIGHT_ELBOW]
+    # The fast swing itself (including contact) is left alone.
+    untouched = np.ones(clean.n, dtype=bool)
+    untouched[glitch] = False
+    np.testing.assert_allclose(fixed.xy[untouched], clean.xy[untouched])
+
+
+def test_elbow_collapsed_onto_the_shoulder_is_flagged_as_low_visibility():
+    seq = make_sequence(noise_px=0.0)
+    frame = int(1.3 * 60)
+    seq.xy[frame, LM.RIGHT_ELBOW] = seq.xy[frame, LM.RIGHT_SHOULDER]
+    flagged = flag_collapsed_elbows(seq)
+    assert flagged.visibility[frame, LM.RIGHT_ELBOW] <= 0.3
+    assert flagged.visibility[frame, LM.LEFT_ELBOW] == seq.visibility[frame, LM.LEFT_ELBOW]
+    assert (flagged.visibility[: frame - 5, LM.RIGHT_ELBOW] == seq.visibility[: frame - 5, LM.RIGHT_ELBOW]).all()
+
+
+def test_phases_are_distinct_and_in_order():
+    result = serve.analyze_serves(smooth(make_sequence()), "side")
+    times = [p["time"] for p in result["serves"][0]["phases"]]
+    assert all(a < b for a, b in zip(times, times[1:])), times
+    start, toss = times[0], times[1]
+    assert start <= 0.82 and 0.8 < toss < 1.0  # still until the toss begins at 0.8 s, then the arm rises
+
+
+def test_selected_segment_without_a_serve_reports_none_instead_of_guessing():
+    seq = smooth(make_sequence(duration=4.5))
+    # 2.6-3.4 s is after the serve has finished: the player is settling, nothing serve-like happens.
+    lo, hi = int(2.6 * 60), int(3.4 * 60)
+    result = serve.analyze_serves(seq, "side", (lo, hi))
+    assert result["serves"] == []
+    assert "No serve was found between 0:02.60 and 0:03.38" in result["warnings"][0]
+
+
+def test_every_metric_says_how_it_was_measured():
+    metrics = serve.analyze_serves(smooth(make_sequence()), "side")["serves"][0]["metrics"]
+    for m in metrics:
+        g = m["geometry"]
+        assert g is not None, m["key"]
+        if g["kind"] == "duration":
+            assert g["from_frame"] < g["to_frame"]
+        else:
+            assert m["landmarks"], m["key"]
+
+
+def test_arm_elevation_is_zero_hanging_and_ninety_level():
+    # In the synthetic trophy position the hitting elbow is just above shoulder height.
+    metrics = serve.analyze_serves(smooth(make_sequence()), "side")["serves"][0]["metrics"]
+    elevation = next(m for m in metrics if m["key"] == "trophy_arm_elevation")["value"]
+    assert 90 <= elevation <= 115

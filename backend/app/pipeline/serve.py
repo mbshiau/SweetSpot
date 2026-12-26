@@ -14,6 +14,7 @@ from app.pipeline.geometry import (
     confidence,
     joint_angle,
     landmark_confidence,
+    local_body_scale,
     midpoint,
     speed,
     vector_angle,
@@ -26,7 +27,7 @@ PHASES = [
     ("trophy", "Trophy position", "Tossing arm at its highest, hitting arm loaded behind you."),
     ("racket_drop", "Racket drop", "The racket hand drops behind your back before swinging up."),
     ("acceleration", "Acceleration", "The hitting arm swings up toward the ball at peak upward speed."),
-    ("contact", "Contact", "The hitting hand reaches its highest point, where the ball is struck."),
+    ("contact", "Contact", "The racket meets the ball, just after the hitting hand reaches its highest point."),
     ("follow_through", "Follow-through", "The hitting arm comes down across the body after contact."),
     ("recovery", "Recovery", "You regain balance and the body settles."),
 ]
@@ -54,6 +55,17 @@ VIEW_NOTES = {
 # Serve detection thresholds, in torso lengths per second.
 MIN_SERVE_WRIST_SPEED = 6.0
 STILL_BODY_SPEED = 1.0
+STILL_HANDS_SPEED = 1.0
+# The racket drop is where the hitting wrist's upward speed is still under this fraction of its peak.
+SWING_START_FRACTION = 0.25
+MAX_UPSWING_S = 0.5
+# The wrist peaks slightly before the ball is struck: the hand is already slowing down while the racket head whips
+# up past it. Measured against the video frames and the sound of the hit on 8 serves by one player filmed at 30 fps.
+WRIST_PEAK_TO_CONTACT_S = 0.033
+# A toss the player catches instead of hitting: after the "contact" the tossing hand stays above the head,
+# waiting for the ball, for at least half of this window. After a real serve it is already down by then.
+CATCH_WINDOW_S = (0.1, 0.6)
+CATCH_HAND_UP_FRACTION = 0.5
 
 
 @dataclass
@@ -85,21 +97,30 @@ def analyze_serves(seq: PoseSequence, view: str, segment: tuple[int, int] | None
     hand = _hitting_side(px, seq, scale, segment)
     hit, toss = (RIGHT, LEFT) if hand["side"] == "right" else (LEFT, RIGHT)
 
-    wrist_speed = _filled(speed(px[:, hit.wrist], seq.fps) / scale)
-    peaks = _serve_peaks(px, seq, hit, wrist_speed, segment)
+    local_scale = local_body_scale(seq)
+    wrist_speed = _filled(speed(px[:, hit.wrist], seq.fps) / local_scale)
+    peaks, caught = _serve_peaks(px, seq, hit, toss, wrist_speed, segment)
+    for i in caught:
+        warnings.append(
+            f"Skipped a toss at {_clock(seq.times[i])} that looks caught rather than hit."
+        )
     if not peaks:
         if segment is None:
             warnings.append(
                 "No serve was detected automatically. Select the part of the video that contains the serve and re-run the analysis."
             )
-            return {"handedness": hand, "serves": [], "warnings": warnings}
-        # The user told us where the serve is: analyse the fastest arm movement in that segment.
-        lo, hi = segment
-        peaks = [lo + int(np.nanargmax(wrist_speed[lo:hi]))]
-        warnings.append("No clear serve motion was found in the selected segment; results may be unreliable.")
+        else:
+            # Measuring whatever moved fastest would present walking or a ball bounce as a serve, so say so instead.
+            lo, hi = segment
+            warnings.append(
+                f"No serve was found between {_clock(seq.times[lo], precise=True)} and "
+                f"{_clock(seq.times[hi - 1], precise=True)}. Make sure the selection covers the whole serve, from "
+                "the toss to the follow-through, or analyse the whole video."
+            )
+        return {"handedness": hand, "serves": [], "warnings": warnings}
 
     serves = [
-        _analyze_one(seq, px, scale, view, hit, toss, wrist_speed, peak, number)
+        _analyze_one(seq, px, float(local_scale[peak]), view, hit, toss, wrist_speed, peak, number)
         for number, peak in enumerate(peaks, start=1)
     ]
     return {"handedness": hand, "serves": serves, "warnings": warnings}
@@ -119,8 +140,12 @@ def _hitting_side(px: np.ndarray, seq: PoseSequence, scale: float, segment) -> d
     return {"side": side, "confidence": confidence(0.4 + 0.6 * certainty)}
 
 
-def _serve_peaks(px, seq: PoseSequence, hit: Side, wrist_speed: np.ndarray, segment) -> list[int]:
-    """Frames of peak hitting-wrist speed where the wrist is above the head: one per serve."""
+def _serve_peaks(px, seq: PoseSequence, hit: Side, toss: Side, wrist_speed: np.ndarray,
+                 segment) -> tuple[list[int], list[int]]:
+    """Frames of peak hitting-wrist speed where the wrist is above the head: one per serve.
+
+    Returns (serves, caught tosses); a caught toss is a swing-like peak after which the tossing hand stays up.
+    """
     lo, hi = segment or (0, seq.n)
     smoothed = _median3(wrist_speed)
     above_head = px[:, hit.wrist, 1] < px[:, LM.NOSE, 1]
@@ -139,11 +164,36 @@ def _serve_peaks(px, seq: PoseSequence, hit: Side, wrist_speed: np.ndarray, segm
             continue
         candidates.append((value, i))
 
-    chosen: list[int] = []
-    for _, i in sorted(candidates, reverse=True):
-        if all(abs(i - j) >= min_separation for j in chosen):
-            chosen.append(i)
-    return sorted(chosen)
+    # Set caught tosses aside before keeping one peak per serve, so a rejected peak (a catch, or a tracking
+    # error just before the real swing) cannot suppress a real serve close to it.
+    def one_per_serve(peaks: list[tuple[float, int]]) -> list[int]:
+        chosen: list[int] = []
+        for _, i in sorted(peaks, reverse=True):
+            if all(abs(i - j) >= min_separation for j in chosen):
+                chosen.append(i)
+        return sorted(chosen)
+
+    is_caught = {i: _toss_caught(px, seq, toss, i) for _, i in candidates}
+    serves = one_per_serve([c for c in candidates if not is_caught[c[1]]])
+    caught = [i for i in one_per_serve([c for c in candidates if is_caught[c[1]]])
+              if all(abs(i - j) >= min_separation for j in serves)]
+    return serves, caught
+
+
+def _toss_caught(px, seq: PoseSequence, toss: Side, peak: int) -> bool:
+    a, b = (peak + int(round(t * seq.fps)) for t in CATCH_WINDOW_S)
+    if b >= seq.n:
+        return False
+    toss_y, nose_y = px[a:b, toss.wrist, 1], px[a:b, LM.NOSE, 1]
+    valid = np.isfinite(toss_y) & np.isfinite(nose_y)
+    if valid.sum() < 3:
+        return False
+    return float(np.mean(toss_y[valid] < nose_y[valid])) >= CATCH_HAND_UP_FRACTION
+
+
+def _clock(seconds: float, precise: bool = False) -> str:
+    minutes, rest = int(seconds // 60), seconds % 60
+    return f"{minutes}:{rest:05.2f}" if precise else f"{minutes}:{int(rest):02d}"
 
 
 def _analyze_one(seq, px, scale, view, hit: Side, toss: Side, wrist_speed, peak: int, number: int) -> dict:
@@ -155,22 +205,40 @@ def _analyze_one(seq, px, scale, view, hit: Side, toss: Side, wrist_speed, peak:
     y_toss = px[:, toss.wrist, 1]
     body_speed = _body_speed(px, fps, scale)
 
-    # Contact: the hitting wrist's highest point (smallest y) right around peak speed.
-    contact = _argmin(y_hit, clip(peak - f(0.2)), clip(peak + f(0.1)) + 1, default=peak)
+    # The hitting wrist's highest point (smallest y) right around peak speed; contact follows just after it.
+    wrist_peak = _argmin(y_hit, clip(peak - f(0.2)), clip(peak + f(0.1)) + 1, default=peak)
+    contact = clip(wrist_peak + f(WRIST_PEAK_TO_CONTACT_S))
     # Trophy: the tossing arm at full height before the swing.
-    trophy = _argmin(y_toss, clip(contact - f(2.0)), clip(contact - f(0.15)) + 1, default=clip(contact - f(0.6)))
-    # Racket drop: hitting wrist at its lowest relative to the elbow between trophy and contact.
-    drop_signal = y_hit - px[:, hit.elbow, 1]
-    racket_drop = _argmax(drop_signal, trophy, contact + 1, default=(trophy + contact) // 2)
-    # Acceleration: fastest upward wrist movement between racket drop and contact.
+    trophy = _argmin(y_toss, clip(wrist_peak - f(2.0)), clip(wrist_peak - f(0.15)) + 1,
+                     default=clip(wrist_peak - f(0.6)))
+    # Acceleration: fastest upward movement of the hitting wrist in the final upswing to its peak (the hand also
+    # rises after the trophy position, more slowly, as the arm loads; that is not the swing).
     upward = -_gradient(y_hit) * fps / scale
-    acceleration = _argmax(upward, racket_drop, contact + 1, default=(racket_drop + contact) // 2)
-    if acceleration in (racket_drop, contact) and contact - racket_drop >= 2:
-        acceleration = (racket_drop + contact) // 2
+    swing_from = max(trophy, clip(wrist_peak - f(MAX_UPSWING_S)))
+    acceleration = _argmax(upward, swing_from, wrist_peak + 1, default=(swing_from + wrist_peak) // 2)
+    # Racket drop: the end of the loading phase, just before the upswing. Walk back from the fastest upward
+    # movement until the wrist is barely rising; from the front the racket behind the back is hidden, but this
+    # moment (the low point of the loop) is visible from every angle.
+    racket_drop = acceleration
+    if np.isfinite(upward[acceleration]) and upward[acceleration] > 0:
+        limit = SWING_START_FRACTION * upward[acceleration]
+        while racket_drop > trophy and not (upward[racket_drop] < limit):
+            racket_drop -= 1
+    if acceleration in (racket_drop, wrist_peak) and wrist_peak - racket_drop >= 2:
+        acceleration = (racket_drop + wrist_peak) // 2
 
-    # Ball toss: the tossing wrist starts rising from its low point before the trophy position.
-    search_start = clip(contact - f(3.0))
-    toss_low = _argmax(y_toss, search_start, trophy + 1, default=search_start)
+    # Ball toss: the tossing hand usually dips with the racket hand first (the windup), then rises to the
+    # trophy position. Walk back from the trophy to the bottom of that dip, then take the moment it starts rising.
+    search_start = clip(wrist_peak - f(3.0))
+    tolerance = 0.15 * scale
+    toss_low = trophy
+    for i in range(trophy - 1, search_start - 1, -1):
+        if not np.isfinite(y_toss[i]):
+            continue
+        if y_toss[i] >= y_toss[toss_low]:
+            toss_low = i
+        elif y_toss[i] < y_toss[toss_low] - tolerance:
+            break
     rise = y_toss[toss_low] - y_toss[trophy]
     toss_start = toss_low
     if np.isfinite(rise) and rise > 0:
@@ -178,10 +246,14 @@ def _analyze_one(seq, px, scale, view, hit: Side, toss: Side, wrist_speed, peak:
             if y_toss[toss_low] - y_toss[i] >= 0.15 * rise:
                 toss_start = i
                 break
-    # Starting position: the last still moment before the toss begins.
-    start = search_start
-    for i in range(toss_start, search_start - 1, -1):
-        if np.isfinite(body_speed[i]) and body_speed[i] < STILL_BODY_SPEED:
+    # Starting position: the last moment before the windup when both hands and the body were still.
+    motion = _median3(np.fmax(
+        body_speed,
+        np.fmax(speed(px[:, hit.wrist], fps), speed(px[:, toss.wrist], fps)) / scale,
+    ))
+    start = toss_low
+    for i in range(toss_low, search_start - 1, -1):
+        if np.isfinite(motion[i]) and motion[i] < STILL_HANDS_SPEED:
             start = i
             break
 
@@ -244,7 +316,7 @@ def _measurements(seq, px, scale, view, hit: Side, toss: Side, frames: dict, fps
     metrics: list[dict] = []
     trophy, contact, start = frames["trophy"], frames["contact"], frames["start"]
 
-    def add(key, label, value, unit, frame, phase, kind, landmarks, description, decimals=0):
+    def add(key, label, value, unit, frame, phase, kind, landmarks, description, decimals=0, geometry=None):
         if value is None or not np.isfinite(value):
             return
         view_factor = VIEW_FACTORS[kind].get(view, 0.6)
@@ -262,6 +334,10 @@ def _measurements(seq, px, scale, view, hit: Side, toss: Side, frames: dict, fps
             "frame": frame, "time": round(float(seq.times[frame]), 3), "phase": phase,
             "confidence": conf, "reliable": conf["level"] != "low",
             "description": description, "note": note,
+            # How the value was computed, so the UI can draw it on the frame. Points are lists of landmark
+            # indices; a point with two indices is their midpoint.
+            "landmarks": [int(j) for j in landmarks],
+            "geometry": geometry,
         })
 
     arm = [hit.shoulder, hit.elbow, hit.wrist]
@@ -270,6 +346,7 @@ def _measurements(seq, px, scale, view, hit: Side, toss: Side, frames: dict, fps
         joint_angle(px[trophy, hit.shoulder], px[trophy, hit.elbow], px[trophy, hit.wrist]), "°",
         trophy, "trophy", "elbow", arm,
         "The bend of your hitting arm in the trophy position (180° would be a straight arm).",
+        geometry=_angle(hit.shoulder, hit.elbow, hit.wrist),
     )
 
     # Deepest knee bend during the loading phase (toss to racket drop).
@@ -287,21 +364,28 @@ def _measurements(seq, px, scale, view, hit: Side, toss: Side, frames: dict, fps
             "max_knee_flexion", "Maximum knee bend", 180.0 - angle, "°", frame, "trophy", "knee",
             [side.hip, side.knee, side.ankle],
             "How far your knees bend while loading for the serve (0° would be a straight leg).",
+            geometry=_angle(side.hip, side.knee, side.ankle),
         )
 
     shoulders = midpoint(px[trophy], LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER)
     hips = midpoint(px[trophy], LM.LEFT_HIP, LM.RIGHT_HIP)
     add(
         "trophy_arm_elevation", "Hitting arm elevation at trophy",
-        vector_angle(px[trophy, hit.elbow] - px[trophy, hit.shoulder], shoulders - hips), "°",
+        # Measured from the torso pointing down (shoulders to hips), the usual shoulder-abduction convention:
+        # 0° is the arm hanging by the side, 90° level with the shoulder, 180° straight overhead.
+        vector_angle(px[trophy, hit.elbow] - px[trophy, hit.shoulder], hips - shoulders), "°",
         trophy, "trophy", "arm_elevation", [hit.shoulder, hit.elbow, LM.LEFT_HIP, LM.RIGHT_HIP],
-        "Angle between your upper arm and your torso at trophy; 90° means the elbow is level with the shoulder.",
+        "Angle between your upper arm and your torso at trophy: 0° is hanging down, 90° level with the shoulder.",
+        geometry={"kind": "two_lines", "lines": [[[hit.shoulder], [hit.elbow]],
+                                                  [[LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER], [LM.LEFT_HIP, LM.RIGHT_HIP]]]},
     )
     add(
         "trophy_trunk_tilt", "Trunk tilt at trophy",
         vector_angle(shoulders - hips, np.array([0.0, -1.0])), "°",
         trophy, "trophy", "trunk_tilt", [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER, LM.LEFT_HIP, LM.RIGHT_HIP],
         "How far your torso leans away from vertical in the trophy position.",
+        geometry={"kind": "line_vs_reference", "reference": "vertical",
+                  "line": [[LM.LEFT_HIP, LM.RIGHT_HIP], [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER]]},
     )
     # Positive when the tossing shoulder is higher than the hitting shoulder ("shoulder over shoulder").
     tilt = np.degrees(np.arctan2(
@@ -312,12 +396,15 @@ def _measurements(seq, px, scale, view, hit: Side, toss: Side, frames: dict, fps
         "trophy_shoulder_tilt", "Shoulder tilt at trophy", tilt, "°", trophy, "trophy", "shoulder_tilt",
         [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER],
         "Tilt of the line between your shoulders; positive means the tossing shoulder is higher.",
+        geometry={"kind": "line_vs_reference", "reference": "horizontal",
+                  "line": [[hit.shoulder], [toss.shoulder]]},
     )
     add(
         "contact_elbow_angle", "Hitting elbow at contact",
         joint_angle(px[contact, hit.shoulder], px[contact, hit.elbow], px[contact, hit.wrist]), "°",
         contact, "contact", "elbow", arm,
         "How straight your hitting arm is at contact (180° is fully extended).",
+        geometry=_angle(hit.shoulder, hit.elbow, hit.wrist),
     )
 
     ankles = midpoint(px[start], LM.LEFT_ANKLE, LM.RIGHT_ANKLE)
@@ -329,22 +416,35 @@ def _measurements(seq, px, scale, view, hit: Side, toss: Side, frames: dict, fps
             contact, "contact", "height", [hit.wrist, LM.LEFT_ANKLE, LM.RIGHT_ANKLE, LM.NOSE],
             "Height of your hitting hand at contact, as a multiple of your head height in the stance.",
             decimals=2,
+            geometry={"kind": "height", "base": [LM.LEFT_ANKLE, LM.RIGHT_ANKLE], "top": [hit.wrist],
+                      "reference_frame": int(start), "reference_top": [LM.NOSE]},
         )
 
     def duration(a, b):
         return float(seq.times[frames[b]] - seq.times[frames[a]])
 
     timing = [hit.wrist, toss.wrist]
+
+    def span(a, b):
+        return {"kind": "duration", "from_frame": int(frames[a]), "to_frame": int(frames[b]),
+                "from_phase": a, "to_phase": b}
+
     add("toss_to_contact", "Toss to contact", duration("toss", "contact"), "s", contact, "contact", "timing",
-        timing, "Time from the start of the toss to contact.", 2)
+        timing, "Time from the start of the toss to contact.", 2, geometry=span("toss", "contact"))
     add("trophy_to_contact", "Trophy to contact", duration("trophy", "contact"), "s", contact, "contact", "timing",
-        timing, "Time from the trophy position to contact.", 2)
+        timing, "Time from the trophy position to contact.", 2, geometry=span("trophy", "contact"))
     add("drop_to_contact", "Racket drop to contact", duration("racket_drop", "contact"), "s", contact,
-        "acceleration", "timing", arm, "Duration of the upward swing from racket drop to contact.", 2)
+        "acceleration", "timing", arm, "Duration of the upward swing from racket drop to contact.", 2,
+        geometry=span("racket_drop", "contact"))
     add("serve_duration", "Total serve duration", duration("start", "follow_through"), "s",
         frames["follow_through"], "follow_through", "timing", timing,
-        "Time from the starting position to the end of the follow-through.", 2)
+        "Time from the starting position to the end of the follow-through.", 2,
+        geometry=span("start", "follow_through"))
     return metrics
+
+
+def _angle(a: int, vertex: int, b: int) -> dict:
+    return {"kind": "angle", "points": [[int(a)], [int(vertex)], [int(b)]]}
 
 
 def _series(seq, px, scale, hit: Side, lo: int, hi: int, max_points: int = 300) -> dict:

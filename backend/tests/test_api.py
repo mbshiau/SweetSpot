@@ -88,6 +88,14 @@ def test_upload_analyze_and_reanalyze(client, sample_video):
     assert redo["status"] == "completed"
     assert redo["segment"] == [0.5, 2.5]
 
+    # With no segment, the whole video is analysed again.
+    r = client.post(f"/api/analyses/{created['id']}/reanalyze", json={})
+    assert r.status_code == 201
+    whole = wait_for(client, r.json()["id"])
+    assert whole["status"] == "completed" and whole["segment"] is None
+    assert len(whole["result"]["serves"]) == 1
+    assert client.post(f"/api/analyses/{created['id']}/reanalyze", json={"start_s": 1.0}).status_code == 422
+
     assert client.delete(f"/api/analyses/{redo['id']}").status_code == 204
     assert client.get(f"/api/analyses/{redo['id']}").status_code == 404
     assert client.get(f"/api/analyses/{created['id']}").status_code == 200

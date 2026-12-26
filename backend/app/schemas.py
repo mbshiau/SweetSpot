@@ -40,11 +40,15 @@ class AnalysisOut(AnalysisSummary):
 
 
 class ReanalyzeRequest(BaseModel):
-    start_s: float = Field(ge=0)
-    end_s: float = Field(gt=0)
+    """A segment of the video to analyse; leave both out to analyse the whole video again."""
+
+    start_s: float | None = Field(default=None, ge=0)
+    end_s: float | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")
     def check_order(self):
-        if self.end_s - self.start_s < 0.5:
+        if (self.start_s is None) != (self.end_s is None):
+            raise ValueError("Give both the start and the end of the segment, or neither for the whole video.")
+        if self.start_s is not None and self.end_s - self.start_s < 0.5:
             raise ValueError("The selected segment must be at least 0.5 seconds long.")
         return self

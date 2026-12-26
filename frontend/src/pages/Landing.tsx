@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { ServeAnimation } from '../components/ServeAnimation'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { Logo } from '../components/ui'
 import { buttonPrimary, buttonSecondary } from '../format'
@@ -33,11 +34,11 @@ export function Landing() {
               motion into phases and measures your technique. It also tells you how far each number can be trusted.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
-              <Link to="/upload" className={`${buttonPrimary} px-5 py-3 text-base`}>Analyze your technique</Link>
-              <Link to="/dashboard" className={`${buttonSecondary} px-5 py-3 text-base`}>View past analyses</Link>
+              <Link to="/upload" className={`${buttonPrimary} px-5 py-3 text-base`}>Analyze</Link>
+              <Link to="/dashboard" className={`${buttonSecondary} px-5 py-3 text-base`}>My Analyses</Link>
             </div>
           </div>
-          <HeroVisual />
+          <ServeAnimation />
         </section>
 
         <section className="border-t border-line py-14">
@@ -86,53 +87,6 @@ export function Landing() {
       <footer className="border-t border-line py-8 text-center text-xs text-muted">
         SweetSpot is in early development. Measurements are estimates from 2D video, not a medical or coaching assessment.
       </footer>
-    </div>
-  )
-}
-
-/** A stylised skeleton at the trophy position, drawn in SVG. */
-function HeroVisual() {
-  const p = {
-    head: [205, 70], ls: [190, 120], rs: [222, 122], le: [168, 60], lw: [176, 10],
-    re: [262, 112], rw: [252, 58], lh: [196, 230], rh: [218, 232],
-    lk: [222, 300], rk: [244, 296], la: [196, 372], ra: [224, 370],
-  } as const
-  const bones: [keyof typeof p, keyof typeof p][] = [
-    ['ls', 'rs'], ['ls', 'le'], ['le', 'lw'], ['rs', 're'], ['re', 'rw'], ['ls', 'lh'], ['rs', 'rh'],
-    ['lh', 'rh'], ['lh', 'lk'], ['lk', 'la'], ['rh', 'rk'], ['rk', 'ra'],
-  ]
-  return (
-    <div className="relative overflow-hidden rounded-2xl border border-line bg-gradient-to-b from-panel-2 to-panel p-6">
-      <div className="mb-3 flex items-center justify-between text-xs">
-        <span className="rounded-md bg-black/50 px-2 py-1 font-semibold text-accent">Trophy position</span>
-        <span className="font-mono text-muted">0:01.10</span>
-      </div>
-      <svg viewBox="0 0 420 400" className="mx-auto h-72 w-full">
-        <defs>
-          <linearGradient id="court" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0" style={{ stopColor: 'var(--color-line)', stopOpacity: 0 }} />
-            <stop offset="1" style={{ stopColor: 'var(--color-line)' }} />
-          </linearGradient>
-        </defs>
-        <rect x="0" y="300" width="420" height="100" fill="url(#court)" />
-        <line x1="0" y1="378" x2="420" y2="378" style={{ stroke: 'var(--color-line)' }} strokeWidth="2" />
-        <circle cx="180" cy="-6" r="8" style={{ fill: 'var(--color-accent)' }} opacity="0.9" />
-        {bones.map(([a, b]) => (
-          <line key={a + b} x1={p[a][0]} y1={p[a][1]} x2={p[b][0]} y2={p[b][1]} style={{ stroke: 'var(--color-high)' }} strokeWidth="5" strokeLinecap="round" />
-        ))}
-        {Object.entries(p).map(([k, [x, y]]) => (
-          <circle key={k} cx={x} cy={y} r={k === 'head' ? 16 : 6} style={{ fill: k === 'head' ? 'none' : 'var(--color-high)', stroke: k === 'head' ? 'var(--color-high)' : 'var(--color-panel)' }} strokeWidth={k === 'head' ? 4 : 2} />
-        ))}
-        <path d="M 262 112 m -26 4 a 26 26 0 0 1 2 -30" fill="none" style={{ stroke: 'var(--color-moderate)' }} strokeWidth="2" />
-        <text x="290" y="96" style={{ fill: 'var(--color-moderate)' }} fontSize="13" fontFamily="ui-monospace">elbow 94°</text>
-        <path d="M 244 296 m -22 -14 a 26 26 0 0 0 -4 30" fill="none" style={{ stroke: 'var(--color-chart-2)' }} strokeWidth="2" />
-        <text x="262" y="322" style={{ fill: 'var(--color-chart-2)' }} fontSize="13" fontFamily="ui-monospace">knee bend 38°</text>
-      </svg>
-      <div className="mt-2 grid grid-cols-8 gap-1">
-        {Array.from({ length: 8 }, (_, i) => (
-          <div key={i} className={`h-1 rounded-full ${i <= 2 ? 'bg-accent' : 'bg-fg/10'}`} />
-        ))}
-      </div>
     </div>
   )
 }

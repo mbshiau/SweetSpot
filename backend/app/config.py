@@ -14,7 +14,9 @@ class Settings(BaseSettings):
     data_dir: Path = BACKEND_DIR / "data"
     # SQLite works out of the box for local development; docker-compose points this at PostgreSQL.
     database_url: str = ""
-    pose_model_path: Path = BACKEND_DIR / "models" / "pose_landmarker_full.task"
+    # MediaPipe's heavy model: about 3x slower than "full" but far more reliable when the arm is folded behind the
+    # head at the racket drop (fewer left/right swaps and misplaced elbows).
+    pose_model_path: Path = BACKEND_DIR / "models" / "pose_landmarker_heavy.task"
 
     max_upload_mb: int = 500
     max_duration_s: float = 120.0
@@ -23,6 +25,10 @@ class Settings(BaseSettings):
     # Videos are normalized to H.264 so every browser can play them and the pipeline sees upright frames.
     normalize_max_dimension: int = 1280
     normalize_max_fps: int = 60
+
+    # Pose estimation runs on chunks of the video in this many processes at once. 0 picks one per performance
+    # core (half the logical cores, at most 4): more gives no further speed-up on a laptop.
+    pose_workers: int = 0
 
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
     worker_threads: int = 1

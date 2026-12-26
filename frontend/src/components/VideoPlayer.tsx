@@ -1,15 +1,26 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
-import type { Phase, PoseData } from '../api'
+import type { Metric, Phase, PoseData } from '../api'
 import { drawPose, frameAt } from '../pose'
 import { formatTime } from '../format'
+import { drawMeasurement, formatMetric, metricFrames } from '../measurement'
 
-export type PlayerHandle = { seek: (time: number) => void; currentTime: () => number }
+export type PlayerHandle = {
+  seek: (time: number) => void
+  currentTime: () => number
+  /** Pauses on the given time and scrolls the player into view. */
+  show: (time: number) => void
+}
 
 type Props = {
   src: string
   pose: PoseData | null
   phases: Phase[]
   window?: [number, number] | null
+  /** A user-selected segment to mark on the timeline; either end may still be unset. */
+  selection?: [number | null, number | null]
+  /** A metric to explain on the video: drawn on the frame(s) it was measured on. */
+  focus?: Metric | null
+  onClearFocus?: () => void
   highlight?: number[]
   onTimeChange?: (time: number) => void
   ref?: Ref<PlayerHandle>
@@ -22,7 +33,7 @@ type VideoWithFrameCallback = HTMLVideoElement & {
   cancelVideoFrameCallback?: (handle: number) => void
 }
 
-export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight = [], onTimeChange, ref }: Props) {
+export function VideoPlayer({ src, pose, phases, window: serveWindow, selection, focus = null, onClearFocus, highlight = [], onTimeChange, ref }: Props) {
   const videoRef = useRef<VideoWithFrameCallback>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -31,6 +42,8 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight 
   const [duration, setDuration] = useState(0)
   const [speed, setSpeed] = useState(0.25)
   const [showSkeleton, setShowSkeleton] = useState(true)
+  // Whether the current frame is one the focused metric was measured on (drawn on the canvas when it is).
+  const [onMeasuredFrame, setOnMeasuredFrame] = useState(false)
 
   const fps = pose?.fps ?? 30
 
@@ -49,7 +62,9 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight 
       if (!ctx) return
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, rect.width, rect.height)
-      if (!pose || !showSkeleton || !video.videoWidth) return
+      if (!pose || !video.videoWidth) return
+      const frame = frameAt(pose, mediaTime)
+      if (!showSkeleton && !focus) return
 
       // The video is letterboxed (object-contain); find the area it actually occupies.
       const aspect = video.videoWidth / video.videoHeight
@@ -60,9 +75,12 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight 
         width = height * aspect
       }
       const box = { x: (rect.width - width) / 2, y: (rect.height - height) / 2, width, height }
-      drawPose(ctx, pose.frames[frameAt(pose, mediaTime)], box, highlight)
+      const measured = focus ? metricFrames(focus).includes(frame) : false
+      if (showSkeleton) drawPose(ctx, pose.frames[frame], box, highlight, measured)
+      if (focus && measured) drawMeasurement(ctx, pose, frame, focus, box)
+      setOnMeasuredFrame(measured)
     },
-    [pose, showSkeleton, highlight],
+    [pose, showSkeleton, highlight, focus],
   )
 
   // Redraw on every presented video frame when supported, otherwise on animation frames.
@@ -106,7 +124,19 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight 
     video.currentTime = Math.max(0, Math.min(t, video.duration || t))
   }, [])
 
-  useImperativeHandle(ref, () => ({ seek, currentTime: () => videoRef.current?.currentTime ?? 0 }), [seek])
+  useImperativeHandle(
+    ref,
+    () => ({
+      seek,
+      currentTime: () => videoRef.current?.currentTime ?? 0,
+      show: (t: number) => {
+        videoRef.current?.pause()
+        seek(t)
+        wrapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      },
+    }),
+    [seek],
+  )
 
   const toggle = () => {
     const video = videoRef.current
@@ -150,6 +180,15 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight 
           }}
         />
         <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 size-full" />
+        {focus && pose && (
+          <MeasurementChip
+            metric={focus}
+            pose={pose}
+            onFrame={onMeasuredFrame}
+            onSeek={seek}
+            onClose={onClearFocus}
+          />
+        )}
         {showPhase && (
           <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/70 px-2.5 py-1 text-xs font-semibold text-accent backdrop-blur">
             {currentPhase.label}
@@ -158,7 +197,15 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight 
       </div>
 
       <div className="space-y-3 border-t border-line bg-panel px-4 py-3">
-        <Timeline duration={duration} time={time} phases={phases} window={serveWindow} onSeek={seek} />
+        <Timeline
+          duration={duration}
+          time={time}
+          phases={phases}
+          window={serveWindow}
+          selection={selection}
+          span={focus?.geometry?.kind === 'duration' && pose ? [pose.times[focus.geometry.from_frame], pose.times[focus.geometry.to_frame]] : null}
+          onSeek={seek}
+        />
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <button onClick={toggle} className="rounded-md bg-fg/5 px-3 py-1.5 font-medium text-fg hover:bg-fg/10">
             {playing ? 'Pause' : 'Play'}
@@ -198,14 +245,17 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight 
   )
 }
 
-function Timeline({ duration, time, phases, window: serveWindow, onSeek }: {
+function Timeline({ duration, time, phases, window: serveWindow, selection, span, onSeek }: {
   duration: number
   time: number
   phases: Phase[]
   window?: [number, number] | null
+  selection?: [number | null, number | null]
+  span?: [number, number] | null
   onSeek: (t: number) => void
 }) {
   const pct = (t: number) => (duration ? `${(t / duration) * 100}%` : '0%')
+  const [selStart, selEnd] = selection ?? [null, null]
   return (
     <div
       className="relative h-8 cursor-pointer select-none"
@@ -215,6 +265,28 @@ function Timeline({ duration, time, phases, window: serveWindow, onSeek }: {
       }}
     >
       <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-fg/10" />
+      {duration > 0 && span && (
+        <div
+          className="pointer-events-none absolute top-1/2 h-2.5 -translate-y-1/2 rounded-full border-2 border-accent bg-accent/25"
+          style={{ left: pct(span[0]), width: pct(span[1] - span[0]) }}
+          title="Measured duration"
+        />
+      )}
+      {duration > 0 && selStart !== null && selEnd !== null && selEnd > selStart && (
+        <div
+          className="pointer-events-none absolute inset-y-0 rounded-sm border-x-2 border-chart-2 bg-chart-2/15"
+          style={{ left: pct(selStart), width: pct(selEnd - selStart) }}
+          title="Selected segment"
+        />
+      )}
+      {duration > 0 &&
+        [selStart, selEnd].map(
+          (t, i) =>
+            t !== null &&
+            !(selStart !== null && selEnd !== null && selEnd > selStart) && (
+              <div key={i} className="pointer-events-none absolute inset-y-0 w-0.5 bg-chart-2" style={{ left: pct(t) }} />
+            ),
+        )}
       {serveWindow && duration > 0 && (
         <div
           className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-accent/30"
@@ -241,6 +313,56 @@ function Timeline({ duration, time, phases, window: serveWindow, onSeek }: {
           </button>
         ))}
       <div className="pointer-events-none absolute inset-y-0 w-px bg-fg" style={{ left: pct(time) }} />
+    </div>
+  )
+}
+
+function MeasurementChip({ metric, pose, onFrame, onSeek, onClose }: {
+  metric: Metric
+  pose: PoseData
+  onFrame: boolean
+  onSeek: (t: number) => void
+  onClose?: () => void
+}) {
+  const frames = metricFrames(metric)
+  const jump = (frame: number) => onSeek(pose.times[frame] + 0.25 / pose.fps)
+  return (
+    <div className="absolute right-3 top-3 max-w-[70%] rounded-lg bg-black/75 px-3 py-2 text-xs text-white backdrop-blur">
+      <div className="flex items-start gap-3">
+        <div>
+          <div className="font-semibold">
+            {metric.label} <span className="font-mono text-accent">{formatMetric(metric)}</span>
+          </div>
+          <div className="mt-0.5 font-mono text-[11px] text-white/70">
+            {frames.length === 1
+              ? `Measured on frame ${frames[0]} · ${formatTime(pose.times[frames[0]])}`
+              : `From frame ${frames[0]} (${formatTime(pose.times[frames[0]])}) to frame ${frames[1]} (${formatTime(pose.times[frames[1]])})`}
+          </div>
+        </div>
+        {onClose && (
+          <button onClick={onClose} className="-mr-1 rounded px-1 text-white/60 hover:text-white" title="Stop showing this measurement">
+            ✕
+          </button>
+        )}
+      </div>
+      {(!onFrame || frames.length > 1) && (
+        <div className="mt-1.5 flex gap-2">
+          {frames.length === 1 ? (
+            <button onClick={() => jump(frames[0])} className="rounded bg-accent px-2 py-0.5 font-semibold text-black">
+              Go to measured frame
+            </button>
+          ) : (
+            <>
+              <button onClick={() => jump(frames[0])} className="rounded bg-accent px-2 py-0.5 font-semibold text-black">
+                Start
+              </button>
+              <button onClick={() => jump(frames[1])} className="rounded bg-accent px-2 py-0.5 font-semibold text-black">
+                End
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }

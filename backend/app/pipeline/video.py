@@ -118,6 +118,22 @@ def read_frames(path: Path) -> Iterator[tuple[int, float, np.ndarray]]:
         cap.release()
 
 
+def sample_frames(path: Path, count: int) -> Iterator[np.ndarray]:
+    """About `count` frames spread evenly through the video (for image statistics such as brightness)."""
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        raise VideoError("The processed video could not be opened.")
+    try:
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        for index in np.linspace(0, max(0, total - 1), min(count, max(1, total))).astype(int):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(index))
+            ok, frame = cap.read()
+            if ok:
+                yield frame
+    finally:
+        cap.release()
+
+
 class VideoWriter:
     """Writes BGR frames to a browser-playable H.264 MP4 by piping raw frames into FFmpeg."""
 

@@ -77,7 +77,12 @@ export function PhaseStrip({ phases, current, onSeek }: { phases: Phase[]; curre
 
 const PHASE_ORDER = ['trophy', 'acceleration', 'contact', 'follow_through']
 
-export function MetricsPanel({ serve, onSeek }: { serve: ServeResult; onSeek: (t: number) => void }) {
+export function MetricsPanel({ serve, onSeek, focused = null, onFocus }: {
+  serve: ServeResult
+  onSeek: (t: number) => void
+  focused?: string | null
+  onFocus?: (metric: Metric) => void
+}) {
   const angles = serve.metrics.filter((m) => m.unit !== 's')
   const timing = serve.metrics.filter((m) => m.unit === 's')
   angles.sort((a, b) => PHASE_ORDER.indexOf(a.phase) - PHASE_ORDER.indexOf(b.phase))
@@ -88,7 +93,7 @@ export function MetricsPanel({ serve, onSeek }: { serve: ServeResult; onSeek: (t
     >
       <div className="grid gap-3 md:grid-cols-2">
         {angles.map((m) => (
-          <MetricCard key={m.key} metric={m} onSeek={onSeek} />
+          <MetricCard key={m.key} metric={m} onSeek={onSeek} active={focused === m.key} onFocus={onFocus} />
         ))}
       </div>
       {timing.length > 0 && (
@@ -96,7 +101,7 @@ export function MetricsPanel({ serve, onSeek }: { serve: ServeResult; onSeek: (t
           <h3 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wider text-muted">Timing</h3>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {timing.map((m) => (
-              <MetricCard key={m.key} metric={m} onSeek={onSeek} compact />
+              <MetricCard key={m.key} metric={m} onSeek={onSeek} compact active={focused === m.key} onFocus={onFocus} />
             ))}
           </div>
         </>
@@ -105,10 +110,18 @@ export function MetricsPanel({ serve, onSeek }: { serve: ServeResult; onSeek: (t
   )
 }
 
-function MetricCard({ metric, onSeek, compact = false }: { metric: Metric; onSeek: (t: number) => void; compact?: boolean }) {
+function MetricCard({ metric, onSeek, compact = false, active = false, onFocus }: {
+  metric: Metric
+  onSeek: (t: number) => void
+  compact?: boolean
+  active?: boolean
+  onFocus?: (metric: Metric) => void
+}) {
   const value = metric.unit === '×' ? metric.value.toFixed(2) : metric.unit === 's' ? metric.value.toFixed(2) : metric.value.toFixed(0)
   return (
-    <div className={`rounded-lg border border-line bg-panel-2 p-4 ${metric.reliable ? '' : 'opacity-80'}`}>
+    <div
+      className={`rounded-lg border bg-panel-2 p-4 ${active ? 'border-accent-fg ring-1 ring-accent-fg' : 'border-line'} ${metric.reliable ? '' : 'opacity-80'}`}
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="text-sm font-medium text-fg">{metric.label}</div>
         {!compact && <ConfidenceBadge level={metric.confidence.level} short />}
@@ -138,6 +151,18 @@ function MetricCard({ metric, onSeek, compact = false }: { metric: Metric; onSee
       {metric.note && <p className="mt-2 text-xs leading-relaxed text-moderate/90">{metric.note}</p>}
       {!metric.reliable && (
         <p className="mt-2 text-xs leading-relaxed text-low/90">Not reliable enough to draw conclusions from.</p>
+      )}
+      {onFocus && metric.geometry && (
+        <button
+          onClick={() => onFocus(metric)}
+          className={`mt-3 flex items-center gap-1.5 text-xs font-medium ${active ? 'text-accent-fg' : 'text-muted hover:text-fg'}`}
+        >
+          <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
+            <circle cx="8" cy="8" r="5.5" />
+            <circle cx="8" cy="8" r="1.5" fill="currentColor" />
+          </svg>
+          {active ? 'Showing on video' : 'Show on video'}
+        </button>
       )}
     </div>
   )

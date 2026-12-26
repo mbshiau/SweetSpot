@@ -23,6 +23,17 @@ export type Phase = {
   confidence: Confidence
 }
 
+/** A body point: one landmark index, or two whose midpoint is used. */
+export type GeometryPoint = number[]
+
+/** How a measurement was computed, so it can be drawn on the frame it was taken from. */
+export type Geometry =
+  | { kind: 'angle'; points: [GeometryPoint, GeometryPoint, GeometryPoint] }
+  | { kind: 'two_lines'; lines: [[GeometryPoint, GeometryPoint], [GeometryPoint, GeometryPoint]] }
+  | { kind: 'line_vs_reference'; reference: 'vertical' | 'horizontal'; line: [GeometryPoint, GeometryPoint] }
+  | { kind: 'height'; base: GeometryPoint; top: GeometryPoint; reference_frame: number; reference_top: GeometryPoint }
+  | { kind: 'duration'; from_frame: number; to_frame: number; from_phase: string; to_phase: string }
+
 export type Metric = {
   key: string
   label: string
@@ -35,6 +46,8 @@ export type Metric = {
   reliable: boolean
   description: string
   note: string | null
+  landmarks?: number[]
+  geometry?: Geometry | null
 }
 
 export type ServeResult = {
@@ -128,11 +141,12 @@ export const api = {
   getAnalysis: (id: string) => request<Analysis>(`/api/analyses/${id}`),
   getPose: (id: string) => request<PoseData>(`/api/analyses/${id}/pose`),
   deleteAnalysis: (id: string) => request<void>(`/api/analyses/${id}`, { method: 'DELETE' }),
-  reanalyze: (id: string, start_s: number, end_s: number) =>
+  /** Analyse the same video again: only the given segment (in seconds), or the whole video when omitted. */
+  reanalyze: (id: string, segment?: [number, number]) =>
     request<Analysis>(`/api/analyses/${id}/reanalyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ start_s, end_s }),
+      body: JSON.stringify(segment ? { start_s: segment[0], end_s: segment[1] } : {}),
     }),
   videoUrl: (id: string) => `/api/analyses/${id}/video`,
   overlayUrl: (id: string) => `/api/analyses/${id}/overlay`,

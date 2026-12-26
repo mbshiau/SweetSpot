@@ -15,7 +15,7 @@ from app.pipeline.pose import NUM_LANDMARKS, PoseEstimator, PoseSequence, smooth
 
 ProgressCallback = Callable[[str, float], None]
 
-PIPELINE_VERSION = "0.2.0"
+PIPELINE_VERSION = "0.3.1"
 
 
 @dataclass
@@ -36,21 +36,27 @@ def run(inputs: PipelineInputs, estimator: PoseEstimator, progress: ProgressCall
         video.normalize(inputs.original, inputs.normalized, inputs.max_dimension, inputs.max_fps)
     info = video.probe(inputs.normalized)
 
-    # Pose estimation, sampling image statistics for the quality check along the way.
     stats = quality.FrameStats()
-    sample_every = max(1, info.frame_count // 60)
-    total = max(1, info.frame_count)
-
-    def on_frame(index: int, frame: np.ndarray) -> None:
-        if index % sample_every == 0:
-            stats.add(frame)
-        if index % 10 == 0:
-            progress("tracking", 0.05 + 0.7 * min(1.0, index / total))
-
     progress("tracking", 0.05)
-    raw = estimator.estimate(
-        video.read_frames(inputs.normalized), info.fps, info.width, info.height, info.frame_count, on_frame
-    )
+    track = lambda fraction: progress("tracking", 0.05 + 0.7 * fraction)  # noqa: E731
+    if hasattr(estimator, "estimate_file"):
+        # Image statistics come from a sample of frames; the pose pass itself runs in parallel chunks.
+        for frame in video.sample_frames(inputs.normalized, 60):
+            stats.add(frame)
+        raw = estimator.estimate_file(inputs.normalized, info.fps, info.width, info.height, info.frame_count, track)
+    else:
+        sample_every = max(1, info.frame_count // 60)
+        total = max(1, info.frame_count)
+
+        def on_frame(index: int, frame: np.ndarray) -> None:
+            if index % sample_every == 0:
+                stats.add(frame)
+            if index % 10 == 0:
+                track(min(1.0, index / total))
+
+        raw = estimator.estimate(
+            video.read_frames(inputs.normalized), info.fps, info.width, info.height, info.frame_count, on_frame
+        )
     if raw.n == 0:
         raise video.VideoError("No frames could be read from this video.")
     seq = smooth(raw)

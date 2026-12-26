@@ -79,15 +79,16 @@ export function Upload() {
               choose(e.dataTransfer.files[0])
             }}
             onClick={() => inputRef.current?.click()}
-            className={`flex aspect-video cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed transition ${
-              dragging ? 'border-accent bg-accent/5' : 'border-line bg-panel hover:border-muted/50'
+            className={`flex cursor-pointer items-center justify-center gap-3 rounded-xl border border-dashed px-6 py-10 transition ${
+              dragging ? 'border-accent bg-accent/5' : 'border-line hover:border-muted/50 hover:bg-panel'
             }`}
           >
-            <svg viewBox="0 0 24 24" className="size-10 text-muted" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <svg viewBox="0 0 24 24" className="size-5 shrink-0 text-muted" fill="none" stroke="currentColor" strokeWidth="1.5">
               <path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <p className="mt-3 font-medium text-fg">Drag your video here</p>
-            <p className="mt-1 text-sm text-muted">or click to choose a file</p>
+            <p className="text-sm text-muted">
+              <span className="font-medium text-soft">Drag your video here</span> or click to choose a file
+            </p>
           </div>
         ) : (
           <div className="overflow-hidden rounded-xl border border-line bg-black">

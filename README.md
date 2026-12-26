@@ -77,7 +77,7 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-./scripts/download_models.sh        # downloads the pretrained MediaPipe pose model (~9 MB)
+./scripts/download_models.sh        # downloads the pretrained MediaPipe pose models (~40 MB)
 uvicorn app.main:app --reload
 ```
 
