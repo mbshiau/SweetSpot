@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Backend runtime data: uploaded videos, analysis results, local SQLite database
+backend/data/
+
+# Downloaded pose model (fetch with backend/scripts/download_models.sh)
+backend/models/
+
+# Frontend
+node_modules/
+frontend/dist/
+
+# Environment and editor files
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log

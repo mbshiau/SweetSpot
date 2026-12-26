@@ -1,0 +1,39 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    """Runtime configuration. Every field can be overridden with a SWEETSPOT_* environment variable."""
+
+    model_config = SettingsConfigDict(env_prefix="SWEETSPOT_", env_file=".env", extra="ignore")
+
+    data_dir: Path = BACKEND_DIR / "data"
+    # SQLite works out of the box for local development; docker-compose points this at PostgreSQL.
+    database_url: str = ""
+    pose_model_path: Path = BACKEND_DIR / "models" / "pose_landmarker_full.task"
+
+    max_upload_mb: int = 500
+    max_duration_s: float = 120.0
+    allowed_extensions: tuple[str, ...] = (".mp4", ".mov")
+
+    # Videos are normalized to H.264 so every browser can play them and the pipeline sees upright frames.
+    normalize_max_dimension: int = 1280
+    normalize_max_fps: int = 60
+
+    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    worker_threads: int = 1
+
+    @property
+    def resolved_database_url(self) -> str:
+        return self.database_url or f"sqlite:///{self.data_dir / 'sweetspot.db'}"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    settings = Settings()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    return settings
