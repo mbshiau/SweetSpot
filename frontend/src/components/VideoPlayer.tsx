@@ -160,13 +160,13 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight 
       <div className="space-y-3 border-t border-line bg-panel px-4 py-3">
         <Timeline duration={duration} time={time} phases={phases} window={serveWindow} onSeek={seek} />
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <button onClick={toggle} className="rounded-md bg-white/5 px-3 py-1.5 font-medium text-white hover:bg-white/10">
+          <button onClick={toggle} className="rounded-md bg-fg/5 px-3 py-1.5 font-medium text-fg hover:bg-fg/10">
             {playing ? 'Pause' : 'Play'}
           </button>
-          <button onClick={() => step(-1)} className="rounded-md px-2 py-1.5 text-muted hover:bg-white/5 hover:text-white" title="Previous frame">
+          <button onClick={() => step(-1)} className="rounded-md px-2 py-1.5 text-muted hover:bg-fg/5 hover:text-fg" title="Previous frame">
             ◀ frame
           </button>
-          <button onClick={() => step(1)} className="rounded-md px-2 py-1.5 text-muted hover:bg-white/5 hover:text-white" title="Next frame">
+          <button onClick={() => step(1)} className="rounded-md px-2 py-1.5 text-muted hover:bg-fg/5 hover:text-fg" title="Next frame">
             frame ▶
           </button>
           <span className="ml-1 font-mono text-xs text-muted">
@@ -177,7 +177,7 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, highlight 
               <button
                 key={s}
                 onClick={() => setSpeed(s)}
-                className={`rounded-md px-2 py-1 font-mono text-xs ${s === speed ? 'bg-accent text-ink' : 'text-muted hover:bg-white/5 hover:text-white'}`}
+                className={`rounded-md px-2 py-1 font-mono text-xs ${s === speed ? 'bg-accent text-on-accent' : 'text-muted hover:bg-fg/5 hover:text-fg'}`}
               >
                 {s}×
               </button>
@@ -214,7 +214,7 @@ function Timeline({ duration, time, phases, window: serveWindow, onSeek }: {
         onSeek(((e.clientX - rect.left) / rect.width) * duration)
       }}
     >
-      <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-white/10" />
+      <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-fg/10" />
       {serveWindow && duration > 0 && (
         <div
           className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-accent/30"
@@ -240,7 +240,7 @@ function Timeline({ duration, time, phases, window: serveWindow, onSeek }: {
             />
           </button>
         ))}
-      <div className="pointer-events-none absolute inset-y-0 w-px bg-white" style={{ left: pct(time) }} />
+      <div className="pointer-events-none absolute inset-y-0 w-px bg-fg" style={{ left: pct(time) }} />
     </div>
   )
 }

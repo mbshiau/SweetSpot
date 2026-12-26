@@ -1,5 +1,6 @@
 @import "tailwindcss";
 
+/* Dark theme is the default; [data-theme="light"] on <html> switches every token below. */
 @theme {
   --color-ink: #0a0d12;
   --color-panel: #11161d;
@@ -7,14 +8,41 @@
   --color-line: #232c38;
   --color-muted: #8a96a6;
   --color-soft: #c4ccd6;
+  --color-fg: #ffffff;
   --color-accent: #c8f04a;
+  --color-accent-fg: #c8f04a;
   --color-accent-dim: #8faa33;
+  --color-on-accent: #0a0d12;
   --color-high: #7ddc6a;
   --color-moderate: #f2b544;
   --color-low: #f06a5d;
   --color-ai: #9b8cff;
+  --color-chart-2: #5fb4ff;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-ink: #f4f6f9;
+  --color-panel: #ffffff;
+  --color-panel-2: #f1f4f8;
+  --color-line: #dce2ea;
+  --color-muted: #5f6b7a;
+  --color-soft: #2a3441;
+  --color-fg: #0b1017;
+  /* The lime fill stays; text in the accent colour gets darker so it is readable on white. */
+  --color-accent-fg: #4d7000;
+  --color-accent-dim: #5f8212;
+  --color-high: #2e8a22;
+  --color-moderate: #a66700;
+  --color-low: #c8372b;
+  --color-ai: #5b45d6;
+  --color-chart-2: #1f7fd1;
 }
 
 html,
@@ -26,6 +54,7 @@ body,
 body {
   @apply bg-ink text-soft antialiased;
   font-feature-settings: "tnum" 1;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 ::selection {

@@ -62,7 +62,7 @@ export function Upload() {
     <div className="grid gap-6 lg:grid-cols-[1fr_360px]">
       <div className="space-y-4">
         <div>
-          <h1 className="text-2xl font-semibold text-white">Upload a serve</h1>
+          <h1 className="text-2xl font-semibold text-fg">Upload a serve</h1>
           <p className="mt-1 text-muted">MP4 or MOV, up to {MAX_MB} MB and 2 minutes.</p>
         </div>
 
@@ -86,7 +86,7 @@ export function Upload() {
             <svg viewBox="0 0 24 24" className="size-10 text-muted" fill="none" stroke="currentColor" strokeWidth="1.5">
               <path d="M12 16V4m0 0l-4 4m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            <p className="mt-3 font-medium text-white">Drag your video here</p>
+            <p className="mt-3 font-medium text-fg">Drag your video here</p>
             <p className="mt-1 text-sm text-muted">or click to choose a file</p>
           </div>
         ) : (
@@ -94,7 +94,7 @@ export function Upload() {
             <video src={preview ?? undefined} className="aspect-video w-full object-contain" controls playsInline muted />
             <div className="flex flex-wrap items-center gap-3 border-t border-line bg-panel px-4 py-3">
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium text-white">{file.name}</div>
+                <div className="truncate text-sm font-medium text-fg">{file.name}</div>
                 <div className="text-xs text-muted">{(file.size / 1024 / 1024).toFixed(1)} MB</div>
               </div>
               {!uploading && (
@@ -134,14 +134,14 @@ export function Upload() {
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="rounded-xl border border-line bg-panel p-4">
             <span className="text-xs uppercase tracking-wider text-muted">Stroke type</span>
-            <select disabled className="mt-2 block w-full rounded-md border border-line bg-panel-2 px-3 py-2 text-sm text-white">
+            <select disabled className="mt-2 block w-full rounded-md border border-line bg-panel-2 px-3 py-2 text-sm text-fg">
               <option>Serve</option>
             </select>
             <span className="mt-1 block text-xs text-muted">Forehand and backhand analysis come later.</span>
           </label>
           <label className="rounded-xl border border-line bg-panel p-4">
             <span className="text-xs uppercase tracking-wider text-muted">Reference player</span>
-            <select disabled className="mt-2 block w-full rounded-md border border-line bg-panel-2 px-3 py-2 text-sm text-white">
+            <select disabled className="mt-2 block w-full rounded-md border border-line bg-panel-2 px-3 py-2 text-sm text-fg">
               <option>None</option>
             </select>
             <span className="mt-1 block text-xs text-muted">Professional comparison arrives in Phase 5.</span>
@@ -155,7 +155,7 @@ export function Upload() {
         <ul className="space-y-4">
           {TIPS.map(([title, text]) => (
             <li key={title}>
-              <div className="text-sm font-medium text-white">{title}</div>
+              <div className="text-sm font-medium text-fg">{title}</div>
               <p className="mt-0.5 text-sm leading-relaxed text-muted">{text}</p>
             </li>
           ))}

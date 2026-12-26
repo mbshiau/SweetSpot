@@ -13,6 +13,6 @@ export function capitalize(text: string): string {
 }
 
 export const buttonPrimary =
-  'inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-ink transition hover:bg-[#d6f86a] disabled:cursor-not-allowed disabled:opacity-50'
+  'inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-on-accent transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50'
 export const buttonSecondary =
-  'inline-flex items-center justify-center gap-2 rounded-lg border border-line bg-panel-2 px-3 py-2 text-sm font-medium text-soft transition hover:border-muted/50 hover:text-white disabled:cursor-not-allowed disabled:opacity-50'
+  'inline-flex items-center justify-center gap-2 rounded-lg border border-line bg-panel-2 px-3 py-2 text-sm font-medium text-soft transition hover:border-muted/50 hover:text-fg disabled:cursor-not-allowed disabled:opacity-50'

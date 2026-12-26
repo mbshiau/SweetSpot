@@ -5,13 +5,13 @@ import { capitalize } from '../format'
 
 export function Logo({ className = '' }: { className?: string }) {
   return (
-    <Link to="/" className={`flex items-center gap-2 font-semibold tracking-tight text-white ${className}`}>
+    <Link to="/" className={`flex items-center gap-2 font-semibold tracking-tight text-fg ${className}`}>
       <svg viewBox="0 0 32 32" className="size-6" aria-hidden>
         <circle cx="16" cy="16" r="14" fill="var(--color-accent)" />
         <path
           d="M5 8c6 3 6 13 0 16M27 8c-6 3-6 13 0 16"
           fill="none"
-          stroke="var(--color-ink)"
+          stroke="var(--color-on-accent)"
           strokeWidth="2"
           strokeLinecap="round"
         />
@@ -31,7 +31,7 @@ export function Card({ title, aside, children, className = '' }: {
     <section className={`rounded-xl border border-line bg-panel ${className}`}>
       {(title || aside) && (
         <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-3">
-          <h2 className="text-sm font-semibold tracking-wide text-white">{title}</h2>
+          <h2 className="text-sm font-semibold tracking-wide text-fg">{title}</h2>
           {aside}
         </header>
       )}
@@ -60,7 +60,7 @@ const LEVEL_TEXT: Record<string, string> = {
 }
 
 export function Badge({ level, children }: { level: string; children?: ReactNode }) {
-  const style = LEVEL_STYLES[level] ?? 'text-muted bg-white/5 ring-white/10'
+  const style = LEVEL_STYLES[level] ?? 'text-muted bg-fg/5 ring-fg/10'
   return (
     <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${style}`}>
       <span className="size-1.5 rounded-full bg-current" />
@@ -79,7 +79,7 @@ export function QualityValue({ level }: { level: QualityLevel | Level }) {
 
 export function ProgressBar({ value }: { value: number }) {
   return (
-    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/5">
+    <div className="h-1.5 w-full overflow-hidden rounded-full bg-fg/5">
       <div
         className="h-full rounded-full bg-accent transition-[width] duration-500"
         style={{ width: `${Math.round(Math.min(1, Math.max(0, value)) * 100)}%` }}

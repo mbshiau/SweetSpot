@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { ThemeToggle } from '../components/ThemeToggle'
 import { Logo } from '../components/ui'
 import { buttonPrimary, buttonSecondary } from '../format'
 
@@ -14,15 +15,18 @@ export function Landing() {
     <div className="min-h-screen">
       <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-5">
         <Logo />
-        <Link to="/dashboard" className="text-sm text-muted hover:text-white">Dashboard</Link>
+        <div className="flex items-center gap-4">
+          <Link to="/dashboard" className="text-sm text-muted hover:text-fg">Dashboard</Link>
+          <ThemeToggle />
+        </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-6">
         <section className="grid items-center gap-12 py-16 lg:grid-cols-[1.1fr_1fr]">
           <div>
-            <p className="mb-4 font-mono text-xs uppercase tracking-[0.2em] text-accent">Serve analysis</p>
-            <h1 className="text-4xl font-semibold leading-tight tracking-tight text-white sm:text-5xl">
-              See what your serve is really doing.
+            <p className="mb-4 font-mono text-xs uppercase tracking-[0.2em] text-accent-fg">Serve analysis</p>
+            <h1 className="text-4xl font-semibold leading-tight tracking-tight text-fg sm:text-5xl">
+              Up Your Game in 3 Steps
             </h1>
             <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
               Upload an ordinary phone recording of your serve. SweetSpot tracks your body frame by frame, splits the
@@ -41,8 +45,8 @@ export function Landing() {
           <ol className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {STEPS.map(([title, text], i) => (
               <li key={title} className="rounded-xl border border-line bg-panel p-5">
-                <span className="font-mono text-xs text-accent">0{i + 1}</span>
-                <h3 className="mt-2 font-semibold text-white">{title}</h3>
+                <span className="font-mono text-xs text-accent-fg">0{i + 1}</span>
+                <h3 className="mt-2 font-semibold text-fg">{title}</h3>
                 <p className="mt-2 text-sm leading-relaxed text-muted">{text}</p>
               </li>
             ))}
@@ -51,7 +55,7 @@ export function Landing() {
 
         <section className="grid gap-6 border-t border-line py-14 md:grid-cols-2">
           <div>
-            <h2 className="text-xl font-semibold text-white">Measurements you can trust</h2>
+            <h2 className="text-xl font-semibold text-fg">Measurements you can trust</h2>
             <p className="mt-3 leading-relaxed text-muted">
               A phone camera sees your body in 2D, and some angles hide what matters. SweetSpot never presents a shaky
               measurement as fact. Every value carries a high, moderate or low confidence rating, based on how well
@@ -67,7 +71,7 @@ export function Landing() {
               <div key={label} className="flex items-center justify-between rounded-lg bg-panel-2 px-4 py-3">
                 <span className="font-sans text-soft">{label}</span>
                 <span className="flex items-center gap-3">
-                  <span className={level === 'low' ? 'text-muted' : 'text-white'}>{value}</span>
+                  <span className={level === 'low' ? 'text-muted' : 'text-fg'}>{value}</span>
                   <span
                     className={`size-2 rounded-full ${level === 'high' ? 'bg-high' : level === 'moderate' ? 'bg-moderate' : 'bg-low'}`}
                   />
@@ -106,27 +110,27 @@ function HeroVisual() {
       <svg viewBox="0 0 420 400" className="mx-auto h-72 w-full">
         <defs>
           <linearGradient id="court" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0" stopColor="#1b2430" stopOpacity="0" />
-            <stop offset="1" stopColor="#1b2430" />
+            <stop offset="0" style={{ stopColor: 'var(--color-line)', stopOpacity: 0 }} />
+            <stop offset="1" style={{ stopColor: 'var(--color-line)' }} />
           </linearGradient>
         </defs>
         <rect x="0" y="300" width="420" height="100" fill="url(#court)" />
-        <line x1="0" y1="378" x2="420" y2="378" stroke="#2f3b4a" strokeWidth="2" />
-        <circle cx="180" cy="-6" r="8" fill="#c8f04a" opacity="0.9" />
+        <line x1="0" y1="378" x2="420" y2="378" style={{ stroke: 'var(--color-line)' }} strokeWidth="2" />
+        <circle cx="180" cy="-6" r="8" style={{ fill: 'var(--color-accent)' }} opacity="0.9" />
         {bones.map(([a, b]) => (
-          <line key={a + b} x1={p[a][0]} y1={p[a][1]} x2={p[b][0]} y2={p[b][1]} stroke="#7ddc6a" strokeWidth="5" strokeLinecap="round" />
+          <line key={a + b} x1={p[a][0]} y1={p[a][1]} x2={p[b][0]} y2={p[b][1]} style={{ stroke: 'var(--color-high)' }} strokeWidth="5" strokeLinecap="round" />
         ))}
         {Object.entries(p).map(([k, [x, y]]) => (
-          <circle key={k} cx={x} cy={y} r={k === 'head' ? 16 : 6} fill={k === 'head' ? 'none' : '#7ddc6a'} stroke={k === 'head' ? '#7ddc6a' : '#0a0d12'} strokeWidth={k === 'head' ? 4 : 2} />
+          <circle key={k} cx={x} cy={y} r={k === 'head' ? 16 : 6} style={{ fill: k === 'head' ? 'none' : 'var(--color-high)', stroke: k === 'head' ? 'var(--color-high)' : 'var(--color-panel)' }} strokeWidth={k === 'head' ? 4 : 2} />
         ))}
-        <path d="M 262 112 m -26 4 a 26 26 0 0 1 2 -30" fill="none" stroke="#f2b544" strokeWidth="2" />
-        <text x="290" y="96" fill="#f2b544" fontSize="13" fontFamily="ui-monospace">elbow 94°</text>
-        <path d="M 244 296 m -22 -14 a 26 26 0 0 0 -4 30" fill="none" stroke="#5fb4ff" strokeWidth="2" />
-        <text x="262" y="322" fill="#5fb4ff" fontSize="13" fontFamily="ui-monospace">knee bend 38°</text>
+        <path d="M 262 112 m -26 4 a 26 26 0 0 1 2 -30" fill="none" style={{ stroke: 'var(--color-moderate)' }} strokeWidth="2" />
+        <text x="290" y="96" style={{ fill: 'var(--color-moderate)' }} fontSize="13" fontFamily="ui-monospace">elbow 94°</text>
+        <path d="M 244 296 m -22 -14 a 26 26 0 0 0 -4 30" fill="none" style={{ stroke: 'var(--color-chart-2)' }} strokeWidth="2" />
+        <text x="262" y="322" style={{ fill: 'var(--color-chart-2)' }} fontSize="13" fontFamily="ui-monospace">knee bend 38°</text>
       </svg>
       <div className="mt-2 grid grid-cols-8 gap-1">
         {Array.from({ length: 8 }, (_, i) => (
-          <div key={i} className={`h-1 rounded-full ${i <= 2 ? 'bg-accent' : 'bg-white/10'}`} />
+          <div key={i} className={`h-1 rounded-full ${i <= 2 ? 'bg-accent' : 'bg-fg/10'}`} />
         ))}
       </div>
     </div>

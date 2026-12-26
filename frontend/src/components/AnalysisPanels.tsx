@@ -3,16 +3,17 @@ import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Too
 import type { Metric, Phase, Quality, ServeResult } from '../api'
 import { Badge, Card, ConfidenceBadge, QualityValue } from './ui'
 import { formatTime } from '../format'
+import { CHART_COLOURS, useTheme } from '../theme'
 
 export function QualityPanel({ quality }: { quality: Quality }) {
   const rows: { label: string; value: ReactNode }[] = [
-    { label: 'Camera angle', value: <span className="font-medium text-white">{quality.camera_view.name}</span> },
+    { label: 'Camera angle', value: <span className="font-medium text-fg">{quality.camera_view.name}</span> },
     { label: 'Player visibility', value: <QualityValue level={quality.player_visibility.level} /> },
     { label: 'Joint tracking', value: <QualityValue level={quality.joint_tracking.level} /> },
     { label: 'Racket visibility', value: <QualityValue level={quality.racket_visibility.level} /> },
     { label: 'Framing', value: <QualityValue level={quality.framing.level} /> },
-    { label: 'Frame rate', value: <span className="font-mono text-xs text-white">{quality.frame_rate.fps.toFixed(0)} fps</span> },
-    { label: 'Resolution', value: <span className="font-mono text-xs text-white">{quality.resolution.width}×{quality.resolution.height}</span> },
+    { label: 'Frame rate', value: <span className="font-mono text-xs text-fg">{quality.frame_rate.fps.toFixed(0)} fps</span> },
+    { label: 'Resolution', value: <span className="font-mono text-xs text-fg">{quality.resolution.width}×{quality.resolution.height}</span> },
     { label: 'Lighting', value: <QualityValue level={quality.lighting.level} /> },
     { label: 'Sharpness', value: <QualityValue level={quality.sharpness.level} /> },
   ]
@@ -66,7 +67,7 @@ export function PhaseStrip({ phases, current, onSeek }: { phases: Phase[]; curre
               title={`${p.confidence.level} confidence`}
             />
           </div>
-          <div className="mt-1 text-xs font-semibold text-white">{p.label}</div>
+          <div className="mt-1 text-xs font-semibold text-fg">{p.label}</div>
           <div className="font-mono text-[11px] text-muted">{formatTime(p.time)}</div>
         </button>
       ))}
@@ -109,12 +110,12 @@ function MetricCard({ metric, onSeek, compact = false }: { metric: Metric; onSee
   return (
     <div className={`rounded-lg border border-line bg-panel-2 p-4 ${metric.reliable ? '' : 'opacity-80'}`}>
       <div className="flex items-start justify-between gap-2">
-        <div className="text-sm font-medium text-white">{metric.label}</div>
+        <div className="text-sm font-medium text-fg">{metric.label}</div>
         {!compact && <ConfidenceBadge level={metric.confidence.level} short />}
       </div>
       <div className="mt-2 flex items-baseline gap-2">
         {metric.reliable ? (
-          <span className="font-mono text-2xl font-semibold text-white">
+          <span className="font-mono text-2xl font-semibold text-fg">
             {value}
             <span className="ml-0.5 text-base text-muted">{metric.unit}</span>
           </span>
@@ -124,7 +125,7 @@ function MetricCard({ metric, onSeek, compact = false }: { metric: Metric; onSee
             <span className="ml-0.5 text-base">{metric.unit}</span>
           </span>
         )}
-        <button onClick={() => onSeek(metric.time)} className="ml-auto font-mono text-xs text-accent-dim hover:text-accent">
+        <button onClick={() => onSeek(metric.time)} className="ml-auto font-mono text-xs text-accent-dim hover:text-accent-fg">
           {formatTime(metric.time)}
         </button>
       </div>
@@ -148,14 +149,15 @@ export function MotionChart({ serve, time, onSeek }: { serve: ServeResult; time:
     elbow: serve.series.hitting_elbow_angle[i],
     knee: serve.series.knee_flexion[i],
   }))
+  const c = CHART_COLOURS[useTheme().theme]
   const marks = serve.phases.filter((p) => ['trophy', 'racket_drop', 'contact'].includes(p.key))
   return (
     <Card
       title="Joint angles over time"
       aside={
         <div className="flex gap-4 text-xs">
-          <span className="flex items-center gap-1.5 text-soft"><span className="h-0.5 w-3 bg-accent" />Hitting elbow</span>
-          <span className="flex items-center gap-1.5 text-soft"><span className="h-0.5 w-3 bg-[#5fb4ff]" />Knee bend</span>
+          <span className="flex items-center gap-1.5 text-soft"><span className="h-0.5 w-3" style={{ background: c.line1 }} />Hitting elbow</span>
+          <span className="flex items-center gap-1.5 text-soft"><span className="h-0.5 w-3 bg-chart-2" />Knee bend</span>
         </div>
       }
     >
@@ -169,19 +171,19 @@ export function MotionChart({ serve, time, onSeek }: { serve: ServeResult; time:
               if (label !== undefined) onSeek(Number(label))
             }}
           >
-            <CartesianGrid stroke="#232c38" strokeDasharray="3 3" vertical={false} />
+            <CartesianGrid stroke={c.grid} strokeDasharray="3 3" vertical={false} />
             <XAxis
               dataKey="t"
               type="number"
               domain={['dataMin', 'dataMax']}
               tickFormatter={(t: number) => `${t.toFixed(1)}s`}
-              stroke="#8a96a6"
+              stroke={c.axis}
               fontSize={11}
               tickLine={false}
             />
-            <YAxis stroke="#8a96a6" fontSize={11} tickLine={false} axisLine={false} unit="°" domain={[0, 180]} />
+            <YAxis stroke={c.axis} fontSize={11} tickLine={false} axisLine={false} unit="°" domain={[0, 180]} />
             <Tooltip
-              contentStyle={{ background: '#11161d', border: '1px solid #232c38', borderRadius: 8, fontSize: 12 }}
+              contentStyle={{ background: c.panel, border: `1px solid ${c.grid}`, borderRadius: 8, fontSize: 12, color: c.axis }}
               labelFormatter={(t) => formatTime(Number(t))}
               formatter={(v, name) => [`${Number(v).toFixed(0)}°`, name === 'elbow' ? 'Hitting elbow' : 'Knee bend']}
             />
@@ -189,20 +191,20 @@ export function MotionChart({ serve, time, onSeek }: { serve: ServeResult; time:
               <ReferenceLine
                 key={p.key}
                 x={p.time}
-                stroke="#3a4656"
+                stroke={c.marker}
                 // Phases can be a few frames apart, so alternate label sides to keep them readable.
                 label={{
                   value: p.label,
-                  fill: '#8a96a6',
+                  fill: c.axis,
                   fontSize: 10,
                   position: i % 2 === 0 ? 'insideTopRight' : 'insideTopLeft',
                   dy: i === 2 ? 14 : 0,
                 }}
               />
             ))}
-            <ReferenceLine x={time} stroke="#ffffff" strokeOpacity={0.6} />
-            <Line type="monotone" dataKey="elbow" stroke="#c8f04a" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
-            <Line type="monotone" dataKey="knee" stroke="#5fb4ff" strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
+            <ReferenceLine x={time} stroke={c.cursor} strokeOpacity={0.6} />
+            <Line type="monotone" dataKey="elbow" stroke={c.line1} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
+            <Line type="monotone" dataKey="knee" stroke={c.line2} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
           </LineChart>
         </ResponsiveContainer>
       </div>

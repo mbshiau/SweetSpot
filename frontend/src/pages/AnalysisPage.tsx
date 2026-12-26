@@ -86,7 +86,7 @@ function Processing({ analysis }: { analysis: Analysis }) {
         </div>
         <ol className="space-y-2 text-sm">
           {stages.map((stage, i) => (
-            <li key={stage} className={i < current ? 'text-high' : i === current ? 'text-white' : 'text-muted'}>
+            <li key={stage} className={i < current ? 'text-high' : i === current ? 'text-fg' : 'text-muted'}>
               {i < current ? '✓' : i === current ? '›' : '·'} {STAGE_LABELS[stage]}
             </li>
           ))}
@@ -114,8 +114,8 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <Link to="/dashboard" className="text-xs text-muted hover:text-white">← Dashboard</Link>
-          <h1 className="mt-1 text-2xl font-semibold text-white">Serve analysis</h1>
+          <Link to="/dashboard" className="text-xs text-muted hover:text-fg">← Dashboard</Link>
+          <h1 className="mt-1 text-2xl font-semibold text-fg">Serve analysis</h1>
           <p className="mt-1 text-sm text-muted">
             {analysis.video.original_filename}
             {result.handedness && ` · ${result.handedness.side}-handed`}
@@ -164,7 +164,7 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
             <Card title="Overall" aside={<ConfidenceBadge level={serve.confidence.level} />}>
               <p className="text-sm text-soft">
                 Serve {serve.number} of {result.serves.length}, contact at{' '}
-                <button onClick={() => seek(serve.contact_time)} className="font-mono text-accent hover:underline">
+                <button onClick={() => seek(serve.contact_time)} className="font-mono text-accent-fg hover:underline">
                   {formatTime(serve.contact_time)}
                 </button>
                 .
@@ -238,10 +238,10 @@ function SegmentPicker({ analysis, player }: { analysis: Analysis; player: RefOb
       </p>
       <div className="grid grid-cols-2 gap-2">
         <button className={buttonSecondary} onClick={() => setStart(player.current?.currentTime() ?? 0)}>
-          Start {start !== null && <span className="font-mono text-xs text-accent">{formatTime(start)}</span>}
+          Start {start !== null && <span className="font-mono text-xs text-accent-fg">{formatTime(start)}</span>}
         </button>
         <button className={buttonSecondary} onClick={() => setEnd(player.current?.currentTime() ?? 0)}>
-          End {end !== null && <span className="font-mono text-xs text-accent">{formatTime(end)}</span>}
+          End {end !== null && <span className="font-mono text-xs text-accent-fg">{formatTime(end)}</span>}
         </button>
       </div>
       {start !== null && end !== null && !valid && (

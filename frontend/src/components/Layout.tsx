@@ -1,9 +1,10 @@
 import { NavLink, Outlet } from 'react-router-dom'
+import { ThemeToggle } from './ThemeToggle'
 import { Logo } from './ui'
 import { buttonPrimary } from '../format'
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
-  `rounded-md px-3 py-1.5 text-sm transition ${isActive ? 'bg-white/5 text-white' : 'text-muted hover:text-white'}`
+  `rounded-md px-3 py-1.5 text-sm transition ${isActive ? 'bg-fg/5 text-fg' : 'text-muted hover:text-fg'}`
 
 export function Layout() {
   return (
@@ -14,7 +15,10 @@ export function Layout() {
           <nav className="flex gap-1">
             <NavLink to="/dashboard" className={linkClass}>Dashboard</NavLink>
           </nav>
-          <NavLink to="/upload" className={`${buttonPrimary} ml-auto`}>Upload serve</NavLink>
+          <div className="ml-auto flex items-center gap-2">
+            <ThemeToggle />
+            <NavLink to="/upload" className={buttonPrimary}>Upload serve</NavLink>
+          </div>
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-6 py-8">

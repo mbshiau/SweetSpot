@@ -43,7 +43,7 @@ export function Dashboard() {
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-white">Welcome back</h1>
+          <h1 className="text-2xl font-semibold text-fg">Welcome back</h1>
           <p className="mt-1 text-muted">Upload a new serve or revisit an earlier analysis.</p>
         </div>
         <Link to="/upload" className={buttonPrimary}>Upload a serve</Link>
@@ -67,7 +67,7 @@ export function Dashboard() {
         {!error && analyses === null && <p className="text-sm text-muted">Loading…</p>}
         {analyses?.length === 0 && (
           <div className="py-10 text-center">
-            <p className="text-white">No analyses yet</p>
+            <p className="text-fg">No analyses yet</p>
             <p className="mt-1 text-sm text-muted">Upload a short clip of your serve to get started.</p>
             <Link to="/upload" className={`${buttonPrimary} mt-5`}>Upload a serve</Link>
           </div>
@@ -77,7 +77,7 @@ export function Dashboard() {
             {analyses.map((a) => (
               <li key={a.id} className="flex flex-wrap items-center gap-4 py-3">
                 <Link to={`/analysis/${a.id}`} className="min-w-0 flex-1">
-                  <div className="truncate font-medium text-white hover:text-accent">{a.video.original_filename}</div>
+                  <div className="truncate font-medium text-fg hover:text-accent-fg">{a.video.original_filename}</div>
                   <div className="mt-0.5 text-xs text-muted">
                     {formatDate(a.created_at)} · {a.video.duration_s.toFixed(1)}s · {Math.round(a.video.fps)} fps
                     {a.segment && ` · segment ${a.segment[0].toFixed(1)}–${a.segment[1].toFixed(1)}s`}
@@ -104,7 +104,7 @@ export function Dashboard() {
                 {confirming === a.id ? (
                   <span className="flex gap-1 text-xs">
                     <button onClick={() => remove(a.id)} className="rounded px-2 py-1 text-low hover:bg-low/10">Delete</button>
-                    <button onClick={() => setConfirming(null)} className="rounded px-2 py-1 text-muted hover:bg-white/5">Cancel</button>
+                    <button onClick={() => setConfirming(null)} className="rounded px-2 py-1 text-muted hover:bg-fg/5">Cancel</button>
                   </span>
                 ) : (
                   <button onClick={() => setConfirming(a.id)} className="rounded px-2 py-1 text-xs text-muted hover:text-low" title="Delete analysis">
@@ -138,7 +138,7 @@ function Stat({ label, value }: { label: string; value: number | string }) {
   return (
     <div className="rounded-xl border border-line bg-panel px-5 py-4">
       <div className="text-xs uppercase tracking-wider text-muted">{label}</div>
-      <div className="mt-1 font-mono text-2xl font-semibold text-white">{value}</div>
+      <div className="mt-1 font-mono text-2xl font-semibold text-fg">{value}</div>
     </div>
   )
 }
