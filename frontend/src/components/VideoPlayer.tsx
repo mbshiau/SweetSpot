@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import type { Metric, Phase, PoseData } from '../api'
 import { drawPose, frameAt } from '../pose'
 import { formatTime } from '../format'
 import { drawMeasurement, formatMetric, metricFrames } from '../measurement'
+
+// three.js is large, so the 3D view loads only when it is first opened.
+const Pose3DView = lazy(() => import('./Pose3DView').then((m) => ({ default: m.Pose3DView })))
+
+type Mode = 'video' | 'split' | '3d'
 
 export type PlayerHandle = {
   seek: (time: number) => void
@@ -23,6 +28,8 @@ type Props = {
   onClearFocus?: () => void
   highlight?: number[]
   onTimeChange?: (time: number) => void
+  /** 3D pose data for the 3D view; the view is offered when given. */
+  pose3dUrl?: string
   ref?: Ref<PlayerHandle>
 }
 
@@ -33,7 +40,7 @@ type VideoWithFrameCallback = HTMLVideoElement & {
   cancelVideoFrameCallback?: (handle: number) => void
 }
 
-export function VideoPlayer({ src, pose, phases, window: serveWindow, selection, focus = null, onClearFocus, highlight = [], onTimeChange, ref }: Props) {
+export function VideoPlayer({ src, pose, phases, window: serveWindow, selection, focus = null, onClearFocus, highlight = [], onTimeChange, pose3dUrl, ref }: Props) {
   const videoRef = useRef<VideoWithFrameCallback>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -44,6 +51,7 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
   const [showSkeleton, setShowSkeleton] = useState(true)
   // Whether the current frame is one the focused metric was measured on (drawn on the canvas when it is).
   const [onMeasuredFrame, setOnMeasuredFrame] = useState(false)
+  const [mode, setMode] = useState<Mode>('video')
 
   const fps = pose?.fps ?? 30
 
@@ -155,7 +163,8 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
 
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-black">
-      <div ref={wrapRef} className="relative aspect-video max-h-[70vh] w-full bg-black">
+      <div ref={wrapRef} className="relative flex aspect-video max-h-[70vh] w-full bg-black">
+        <div className={`relative h-full ${mode === 'split' ? 'w-1/2' : 'w-full'}`}>
         <video
           ref={videoRef}
           src={src}
@@ -194,6 +203,19 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
             {currentPhase.label}
           </div>
         )}
+        </div>
+        {pose3dUrl && mode !== 'video' && (
+          <div className={mode === 'split' ? 'relative h-full w-1/2 border-l border-line' : 'absolute inset-0 z-10'}>
+            <Suspense fallback={<div className="p-6 text-sm text-muted">Loading 3D view…</div>}>
+              <Pose3DView url={pose3dUrl} video={videoRef} highlight={highlight} />
+            </Suspense>
+            {mode === '3d' && showPhase && (
+              <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/70 px-2.5 py-1 text-xs font-semibold text-accent backdrop-blur">
+                {currentPhase.label}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="space-y-3 border-t border-line bg-panel px-4 py-3">
@@ -219,6 +241,19 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
           <span className="ml-1 font-mono text-xs text-muted">
             {formatTime(time)} / {formatTime(duration)}
           </span>
+          {pose3dUrl && (
+            <div className="ml-2 flex rounded-md bg-fg/5 p-0.5 text-xs">
+              {(['video', 'split', '3d'] as Mode[]).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  className={`rounded px-2 py-1 font-medium ${m === mode ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg'}`}
+                >
+                  {m === 'video' ? 'Video' : m === 'split' ? 'Split' : '3D'}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="ml-auto flex items-center gap-1">
             {SPEEDS.map((s) => (
               <button

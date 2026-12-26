@@ -32,6 +32,7 @@ export type Geometry =
   | { kind: 'two_lines'; lines: [[GeometryPoint, GeometryPoint], [GeometryPoint, GeometryPoint]] }
   | { kind: 'line_vs_reference'; reference: 'vertical' | 'horizontal'; line: [GeometryPoint, GeometryPoint] }
   | { kind: 'height'; base: GeometryPoint; top: GeometryPoint; reference_frame: number; reference_top: GeometryPoint }
+  | { kind: 'path'; point: GeometryPoint; from_frame: number; to_frame: number; peak_frame: number }
   | { kind: 'duration'; from_frame: number; to_frame: number; from_phase: string; to_phase: string }
 
 export type Metric = {
@@ -120,8 +121,43 @@ export type PoseData = {
   frames: (number[][] | null)[]
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export type FeedbackEvidence = {
+  serve: number
+  metric_key: string
+  label: string
+  value: number
+  unit: string
+  time: number
+  confidence: Level
+}
+
+export type FeedbackObservation = {
+  type: 'strength' | 'improvement' | 'consistency' | 'recording'
+  title: string
+  observation: string
+  why_it_matters: string
+  suggestion: string
+  drill: string
+  certainty: 'measured' | 'tentative'
+  evidence: FeedbackEvidence[]
+}
+
+export type Feedback = {
+  analysis_id: string
+  status: 'generating' | 'completed' | 'failed'
+  error: string | null
+  created_at: string
+  content: {
+    summary: string
+    observations: FeedbackObservation[]
+    limitations: string[]
+    model: string
+  } | null
+}
+
+async function request<T>(path: string, init?: RequestInit, options?: { notFound?: T }): Promise<T> {
   const response = await fetch(path, init)
+  if (response.status === 404 && options && 'notFound' in options) return options.notFound as T
   if (!response.ok) {
     let message = `Request failed (${response.status})`
     try {
@@ -148,6 +184,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(segment ? { start_s: segment[0], end_s: segment[1] } : {}),
     }),
+  /** Resolves to null when no feedback has been generated yet. */
+  getFeedback: (id: string) => request<Feedback | null>(`/api/analyses/${id}/feedback`, undefined, { notFound: null }),
+  generateFeedback: (id: string) => request<Feedback>(`/api/analyses/${id}/feedback`, { method: 'POST' }),
+  pose3dUrl: (id: string) => `/api/analyses/${id}/pose3d`,
   videoUrl: (id: string) => `/api/analyses/${id}/video`,
   overlayUrl: (id: string) => `/api/analyses/${id}/overlay`,
 

@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -29,6 +30,12 @@ class Settings(BaseSettings):
     # Pose estimation runs on chunks of the video in this many processes at once. 0 picks one per performance
     # core (half the logical cores, at most 4): more gives no further speed-up on a laptop.
     pose_workers: int = 0
+
+    # Coaching feedback. Credentials: ANTHROPIC_API_KEY (here or in backend/.env), or an `ant auth login` profile.
+    feedback_model: str = "claude-opus-5-6"
+    anthropic_api_key: str = Field(
+        "", validation_alias=AliasChoices("SWEETSPOT_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")
+    )
 
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
     worker_threads: int = 1

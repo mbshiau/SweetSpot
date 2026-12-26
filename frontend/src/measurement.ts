@@ -10,8 +10,12 @@ type Vec = [number, number]
 
 /** Formats a metric value the way the metric cards do. */
 export function formatMetric(metric: Metric): string {
-  const digits = metric.unit === '×' || metric.unit === 's' ? 2 : 0
-  return `${metric.value.toFixed(digits)}${metric.unit}`
+  return `${metric.value.toFixed(unitDecimals(metric.unit))}${metric.unit === 'TL/s' || metric.unit === 'TL' ? ' ' : ''}${metric.unit}`
+}
+
+export function unitDecimals(unit: string): number {
+  if (unit === '×' || unit === 's' || unit === 'TL') return 2
+  return unit === 'TL/s' ? 1 : 0
 }
 
 /** The frames a metric was measured on: one frame, or the two ends of a duration. */
@@ -97,6 +101,21 @@ export function drawMeasurement(ctx: CanvasRenderingContext2D, pose: PoseData, f
         label(ctx, [base[0] + 22 * scale, y], '1× head height (stance)', scale, REFERENCE, 'left')
       }
       label(ctx, [base[0] + 14 * scale, (base[1] + top[1]) / 2], formatMetric(metric), scale, ACCENT, 'left')
+      break
+    }
+    case 'path': {
+      // The joint's track through the movement, with the moment of the measurement marked.
+      const track: Vec[] = []
+      for (let f = g.from_frame; f <= g.to_frame; f++) {
+        const kp = pose.frames[f]
+        if (kp) track.push(at(g.point, kp))
+      }
+      for (let i = 1; i < track.length; i++) line(ctx, track[i - 1], track[i], ACCENT, 2 * scale, [4 * scale, 4 * scale])
+      for (const p of track) dot(ctx, p, 2.5 * scale)
+      const peak = at(g.point)
+      if (g.point.length === 1) ring(ctx, peak, 9 * scale, scale)
+      else dot(ctx, peak, 6 * scale)
+      label(ctx, [peak[0] + 14 * scale, peak[1]], `${metric.label} ${formatMetric(metric)}`, scale, ACCENT, 'left')
       break
     }
     case 'duration': {

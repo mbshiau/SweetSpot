@@ -42,6 +42,9 @@ VIEW_FACTORS: dict[str, dict[str, float]] = {
     "shoulder_tilt": {"side": 0.45, "oblique": 0.8, "front": 1.0, "rear": 1.0, "unknown": 0.55},
     "height": {"side": 0.9, "oblique": 0.9, "front": 0.85, "rear": 0.85, "unknown": 0.6},
     "timing": {"side": 1.0, "oblique": 1.0, "front": 1.0, "rear": 1.0, "unknown": 0.9},
+    # Speeds lose the part of the movement toward or away from the camera.
+    "speed": {"side": 0.95, "oblique": 0.9, "front": 0.75, "rear": 0.75, "unknown": 0.6},
+    "vertical": {"side": 1.0, "oblique": 1.0, "front": 1.0, "rear": 1.0, "unknown": 0.8},
 }
 
 VIEW_NOTES = {
@@ -50,7 +53,11 @@ VIEW_NOTES = {
     "arm_elevation": "Arm elevation is easiest to judge from the front, rear or a diagonal view.",
     "trunk_tilt": "Forward and backward lean is easiest to see from the side.",
     "shoulder_tilt": "Shoulder tilt is easiest to see from the front or rear; from the side the shoulders overlap.",
+    "speed": "Front and rear views miss the part of the movement toward or away from the camera, so speeds read low.",
 }
+
+# Peak speeds last a frame or two; below this frame rate they are undersampled and read low.
+FAST_FPS = 50
 
 # Serve detection thresholds, in torso lengths per second.
 MIN_SERVE_WRIST_SPEED = 6.0
@@ -323,10 +330,18 @@ def _measurements(seq, px, scale, view, hit: Side, toss: Side, frames: dict, fps
         score = landmark_confidence(seq, frame, landmarks) * view_factor
         if kind == "timing":
             score = min(landmark_confidence(seq, frame, landmarks), 1.0) * fps_factor
+        elif kind == "speed" and seq.fps < FAST_FPS:
+            score *= 0.75
         conf = confidence(score)
         note = None
+        notes = []
         if view_factor < 0.8 and kind in VIEW_NOTES:
-            note = VIEW_NOTES[kind]
+            notes.append(VIEW_NOTES[kind])
+        if kind == "speed" and seq.fps < FAST_FPS:
+            notes.append(f"At {seq.fps:.0f} fps the fastest moment falls between frames, so this reads low and "
+                         "varies between serves. Record at 60 fps or more for reliable speeds.")
+        if notes:
+            note = " ".join(notes)
         elif conf["level"] == "low":
             note = "Key joints were hard to track at this moment, so treat this value as a rough estimate."
         metrics.append({
@@ -387,17 +402,24 @@ def _measurements(seq, px, scale, view, hit: Side, toss: Side, frames: dict, fps
         geometry={"kind": "line_vs_reference", "reference": "vertical",
                   "line": [[LM.LEFT_HIP, LM.RIGHT_HIP], [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER]]},
     )
-    # Positive when the tossing shoulder is higher than the hitting shoulder ("shoulder over shoulder").
-    tilt = np.degrees(np.arctan2(
-        px[trophy, hit.shoulder, 1] - px[trophy, toss.shoulder, 1],
-        abs(px[trophy, hit.shoulder, 0] - px[trophy, toss.shoulder, 0]) + 1e-6,
-    ))
+    # The shoulders' true width is their widest apparent separation during the serve (when they face the camera).
+    # Their height difference survives the body turning, their horizontal gap does not, so the tilt is read from
+    # the height difference against that width rather than from the on-screen line.
+    window = slice(frames["start"], frames["follow_through"] + 1)
+    widths = np.linalg.norm(px[window, LM.LEFT_SHOULDER] - px[window, LM.RIGHT_SHOULDER], axis=-1)
+    shoulder_width = float(np.nanpercentile(widths, 95)) if np.isfinite(widths).any() else np.nan
+
+    def shoulder_tilt(frame):
+        # Positive when the tossing shoulder is higher than the hitting shoulder ("shoulder over shoulder").
+        rise = px[frame, hit.shoulder, 1] - px[frame, toss.shoulder, 1]
+        return np.degrees(np.arcsin(np.clip(rise / shoulder_width, -1.0, 1.0)))
+
+    tilt_geometry = {"kind": "line_vs_reference", "reference": "horizontal", "line": [[hit.shoulder], [toss.shoulder]]}
     add(
-        "trophy_shoulder_tilt", "Shoulder tilt at trophy", tilt, "°", trophy, "trophy", "shoulder_tilt",
-        [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER],
+        "trophy_shoulder_tilt", "Shoulder tilt at trophy", shoulder_tilt(trophy), "°", trophy, "trophy",
+        "shoulder_tilt", [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER],
         "Tilt of the line between your shoulders; positive means the tossing shoulder is higher.",
-        geometry={"kind": "line_vs_reference", "reference": "horizontal",
-                  "line": [[hit.shoulder], [toss.shoulder]]},
+        geometry=tilt_geometry,
     )
     add(
         "contact_elbow_angle", "Hitting elbow at contact",
@@ -419,6 +441,71 @@ def _measurements(seq, px, scale, view, hit: Side, toss: Side, frames: dict, fps
             geometry={"kind": "height", "base": [LM.LEFT_ANKLE, LM.RIGHT_ANKLE], "top": [hit.wrist],
                       "reference_frame": int(start), "reference_top": [LM.NOSE]},
         )
+
+    add(
+        "contact_shoulder_tilt", "Shoulder tilt at contact", -shoulder_tilt(contact), "°", contact, "contact",
+        "shoulder_tilt", [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER],
+        "Tilt of the shoulder line at contact; positive means your hitting shoulder has driven up above the "
+        "tossing shoulder, the reverse of the trophy position.",
+        geometry=tilt_geometry,
+    )
+
+    # Tossing hand at its highest (the trophy frame), as a multiple of head height in the stance.
+    trophy_ankles = midpoint(px[trophy], LM.LEFT_ANKLE, LM.RIGHT_ANKLE)
+    if np.isfinite(head_height) and head_height > 0.5 * scale:
+        add(
+            "toss_arm_height", "Toss arm height", (trophy_ankles[1] - px[trophy, toss.wrist, 1]) / head_height, "×",
+            trophy, "trophy", "height", [toss.wrist, LM.LEFT_ANKLE, LM.RIGHT_ANKLE, LM.NOSE],
+            "How high your tossing hand reaches, as a multiple of your head height in the stance. Releasing the "
+            "ball high with a straight arm makes the toss more repeatable.",
+            decimals=2,
+            geometry={"kind": "height", "base": [LM.LEFT_ANKLE, LM.RIGHT_ANKLE], "top": [toss.wrist],
+                      "reference_frame": int(start), "reference_top": [LM.NOSE]},
+        )
+
+    # Speeds, in torso lengths per second so they do not depend on how far the player is from the camera.
+    fps = seq.fps
+    swing = slice(frames["racket_drop"], min(contact + 2, seq.n))
+
+    def peak_speed(points):
+        values = speed(points, fps) / scale
+        window = values[swing]
+        if not np.isfinite(window).any():
+            return None, contact
+        i = int(np.nanargmax(window))
+        return float(window[i]), swing.start + i
+
+    def path(joint, a, b, peak):
+        return {"kind": "path", "point": joint, "from_frame": int(a), "to_frame": int(b), "peak_frame": int(peak)}
+
+    hand, hand_frame = peak_speed(px[:, hit.wrist])
+    add("hand_speed", "Hand speed", hand, "TL/s", hand_frame, "acceleration", "speed", [hit.wrist],
+        "Peak speed of your hitting hand in the swing, in torso lengths per second.", 1,
+        geometry=path([hit.wrist], swing.start, swing.stop - 1, hand_frame))
+    elbow_speed, elbow_frame = peak_speed(px[:, hit.elbow])
+    add("arm_speed", "Arm speed", elbow_speed, "TL/s", elbow_frame, "acceleration", "speed", [hit.elbow],
+        "Peak speed of your hitting elbow in the swing, which shows how fast the upper arm and shoulder turn.", 1,
+        geometry=path([hit.elbow], swing.start, swing.stop - 1, elbow_frame))
+
+    # Legs: the hips sink while loading, then drive up into the ball.
+    hips_y = (px[:, LM.LEFT_HIP, 1] + px[:, LM.RIGHT_HIP, 1]) / 2
+    lowest = _argmax(hips_y, frames["toss"], contact + 1, default=trophy)
+    after = slice(lowest, min(contact + int(round(0.3 * fps)) + 1, seq.n))
+    rise_speed = -_gradient(hips_y) * fps / scale
+    window = rise_speed[lowest:contact + 1]
+    if np.isfinite(window).any() and contact > lowest:
+        i = lowest + int(np.nanargmax(window))
+        add("knee_drive", "Knee drive", rise_speed[i], "TL/s", i, "racket_drop", "vertical",
+            [LM.LEFT_HIP, LM.RIGHT_HIP, LM.LEFT_KNEE, LM.RIGHT_KNEE],
+            "Fastest upward speed of your hips as the legs push up from the deepest point toward contact.", 1,
+            geometry=path([LM.LEFT_HIP, LM.RIGHT_HIP], lowest, contact, i))
+    top = after.start + int(np.nanargmin(hips_y[after])) if np.isfinite(hips_y[after]).any() else None
+    if top is not None and top > lowest:
+        add("upward_drive", "Upward drive", (hips_y[lowest] - hips_y[top]) / scale, "TL", top, "contact",
+            "vertical", [LM.LEFT_HIP, LM.RIGHT_HIP],
+            "How far your hips rise from their lowest point to their highest around contact, in torso lengths. "
+            "It grows when you jump up into the ball.", 2,
+            geometry=path([LM.LEFT_HIP, LM.RIGHT_HIP], lowest, top, top))
 
     def duration(a, b):
         return float(seq.times[frames[b]] - seq.times[frames[a]])

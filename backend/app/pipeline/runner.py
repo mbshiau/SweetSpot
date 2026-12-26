@@ -11,11 +11,11 @@ from pathlib import Path
 import numpy as np
 
 from app.pipeline import overlay, quality, serve, video
-from app.pipeline.pose import NUM_LANDMARKS, PoseEstimator, PoseSequence, smooth
+from app.pipeline.pose import LM, NUM_LANDMARKS, PoseEstimator, PoseSequence, smooth
 
 ProgressCallback = Callable[[str, float], None]
 
-PIPELINE_VERSION = "0.3.1"
+PIPELINE_VERSION = "0.4.0"
 
 
 @dataclass
@@ -84,6 +84,7 @@ def run(inputs: PipelineInputs, estimator: PoseEstimator, progress: ProgressCall
 
     progress("rendering", 0.85)
     _write_pose(seq, inputs.pose_out)
+    _write_pose3d(seq, inputs.pose_out.with_name("pose3d.json"))
     _render_overlay(inputs.normalized, inputs.overlay_out, seq, analysis, info, progress)
 
     progress("saving", 0.99)
@@ -123,6 +124,86 @@ def _write_pose(seq: PoseSequence, path: Path) -> None:
         "frames": frames,
     }
     path.write_text(json.dumps(payload, separators=(",", ":")))
+
+
+def _write_pose3d(seq: PoseSequence, path: Path) -> None:
+    """3D joints per frame for the 3D viewer, in metres, with the body's movement across the court added back.
+
+    MediaPipe centres its 3D estimate between the hips in every frame, so on its own a jump or a step forward
+    disappears. The hips' 2D track, scaled from pixels to metres with the torso length, puts that back (in the
+    image plane only: movement toward the camera cannot be recovered from one view).
+    """
+    if seq.world is None or not np.isfinite(seq.world).any():
+        return
+    px = seq.pixels()
+    hips_px = (px[:, LM.LEFT_HIP] + px[:, LM.RIGHT_HIP]) / 2
+    torso_px = np.linalg.norm((px[:, LM.LEFT_SHOULDER] + px[:, LM.RIGHT_SHOULDER]) / 2 - hips_px, axis=-1)
+    w = seq.world
+    torso_m = np.linalg.norm((w[:, LM.LEFT_SHOULDER] + w[:, LM.RIGHT_SHOULDER]) / 2
+                             - (w[:, LM.LEFT_HIP] + w[:, LM.RIGHT_HIP]) / 2, axis=-1)
+    ok = np.isfinite(torso_px) & np.isfinite(torso_m) & (torso_px > 1)
+    if not ok.any():
+        return
+    metres_per_px = float(np.median(torso_m[ok] / torso_px[ok]))
+    centre = np.nanmedian(hips_px, axis=0)
+    root = (hips_px - centre) * metres_per_px
+
+    w = _fixed_bone_lengths(w)
+    frames = []
+    for i in range(seq.n):
+        if not np.isfinite(w[i, 0, 0]) or not np.isfinite(root[i]).all():
+            frames.append(None)
+            continue
+        joints = w[i].copy()
+        joints[:, 0] += root[i, 0]
+        joints[:, 1] += root[i, 1]
+        frames.append([[round(float(v), 3) for v in joint] + [round(float(seq.visibility[i, j]), 2)]
+                       for j, joint in enumerate(joints)])
+    feet = [LM.LEFT_HEEL, LM.RIGHT_HEEL, LM.LEFT_FOOT_INDEX, LM.RIGHT_FOOT_INDEX]
+    feet_y = w[:, feet, 1] + root[:, None, 1]
+    payload = {
+        "fps": seq.fps,
+        "times": [round(float(t), 4) for t in seq.times],
+        # Ground level (y points down): where the feet usually are.
+        "floor_y": round(float(np.nanpercentile(feet_y, 90)), 3),
+        "frames": frames,
+    }
+    path.write_text(json.dumps(payload, separators=(",", ":")))
+
+
+# Limb chains, parent before child. Torso and head points are kept as estimated.
+_BONES = [
+    (LM.LEFT_SHOULDER, LM.LEFT_ELBOW), (LM.LEFT_ELBOW, LM.LEFT_WRIST),
+    (LM.LEFT_WRIST, LM.LEFT_PINKY), (LM.LEFT_WRIST, LM.LEFT_INDEX), (LM.LEFT_WRIST, LM.LEFT_THUMB),
+    (LM.RIGHT_SHOULDER, LM.RIGHT_ELBOW), (LM.RIGHT_ELBOW, LM.RIGHT_WRIST),
+    (LM.RIGHT_WRIST, LM.RIGHT_PINKY), (LM.RIGHT_WRIST, LM.RIGHT_INDEX), (LM.RIGHT_WRIST, LM.RIGHT_THUMB),
+    (LM.LEFT_HIP, LM.LEFT_KNEE), (LM.LEFT_KNEE, LM.LEFT_ANKLE),
+    (LM.LEFT_ANKLE, LM.LEFT_HEEL), (LM.LEFT_ANKLE, LM.LEFT_FOOT_INDEX),
+    (LM.RIGHT_HIP, LM.RIGHT_KNEE), (LM.RIGHT_KNEE, LM.RIGHT_ANKLE),
+    (LM.RIGHT_ANKLE, LM.RIGHT_HEEL), (LM.RIGHT_ANKLE, LM.RIGHT_FOOT_INDEX),
+]
+
+
+def _fixed_bone_lengths(world: np.ndarray) -> np.ndarray:
+    """Give every limb bone its median length, keeping its estimated direction.
+
+    Depth errors make bones stretch and shrink from frame to frame; real bones do not. Left and right share a
+    length (averaged) so the figure stays symmetrical.
+    """
+    out = world.copy()
+    lengths = {}
+    for a, b in _BONES:
+        lengths[(a, b)] = float(np.nanmedian(np.linalg.norm(world[:, b] - world[:, a], axis=-1)))
+    for (a, b), length in list(lengths.items()):
+        mirror = (a + 1, b + 1) if a % 2 == 1 else (a - 1, b - 1)
+        if mirror in lengths:
+            lengths[(a, b)] = (length + lengths[mirror]) / 2 if np.isfinite(lengths[mirror]) else length
+    for a, b in _BONES:
+        direction = world[:, b] - world[:, a]
+        norm = np.linalg.norm(direction, axis=-1, keepdims=True)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[:, b] = out[:, a] + direction / norm * lengths[(a, b)]
+    return out
 
 
 def _render_overlay(src: Path, dst: Path, seq: PoseSequence, analysis: dict, info, progress) -> None:

@@ -9,9 +9,10 @@ from sqlalchemy.orm import Session
 from app import storage, worker
 from app.config import get_settings
 from app.db import get_session
-from app.models import Analysis, Video
+from app.coaching import service as coaching
+from app.models import Analysis, Feedback, Video
 from app.pipeline.video import VideoError, probe
-from app.schemas import AnalysisOut, AnalysisSummary, ReanalyzeRequest, VideoOut
+from app.schemas import AnalysisOut, FeedbackOut, AnalysisSummary, ReanalyzeRequest, VideoOut
 
 router = APIRouter(prefix="/api")
 
@@ -21,7 +22,8 @@ STROKE_TYPES = {"serve"}  # Forehand and backhand come in a later phase.
 @router.get("/health")
 def health() -> dict:
     settings = get_settings()
-    return {"status": "ok", "pose_model_available": settings.pose_model_path.exists()}
+    return {"status": "ok", "pose_model_available": settings.pose_model_path.exists(),
+            "feedback_model": settings.feedback_model}
 
 
 @router.post("/videos", response_model=AnalysisOut, status_code=201)
@@ -146,6 +148,40 @@ def get_pose(analysis_id: str, session: Session = Depends(get_session)) -> FileR
     if analysis.status != "completed" or not path.exists():
         raise HTTPException(404, "Pose data is not ready yet.")
     return FileResponse(path, media_type="application/json")
+
+
+@router.get("/analyses/{analysis_id}/pose3d")
+def get_pose3d(analysis_id: str, session: Session = Depends(get_session)) -> FileResponse:
+    analysis = _get(session, analysis_id)
+    path = storage.pose3d_path(analysis.id)
+    if analysis.status != "completed" or not path.exists():
+        raise HTTPException(404, "3D pose data is not available for this analysis. Analyse the video again to create it.")
+    return FileResponse(path, media_type="application/json")
+
+
+@router.get("/analyses/{analysis_id}/feedback", response_model=FeedbackOut)
+def get_feedback(analysis_id: str, session: Session = Depends(get_session)) -> Feedback:
+    analysis = _get(session, analysis_id)
+    if analysis.feedback is None:
+        raise HTTPException(404, "No feedback has been generated for this analysis yet.")
+    return analysis.feedback
+
+
+@router.post("/analyses/{analysis_id}/feedback", response_model=FeedbackOut, status_code=202)
+def create_feedback(analysis_id: str, session: Session = Depends(get_session)) -> Feedback:
+    """Generate coaching feedback (or regenerate it) in the background; poll the GET endpoint for the result."""
+    analysis = _get(session, analysis_id)
+    if analysis.status != "completed" or not (analysis.result or {}).get("serves"):
+        raise HTTPException(409, "Feedback needs a completed analysis with at least one serve.")
+    if analysis.feedback is not None:
+        if analysis.feedback.status == "generating":
+            return analysis.feedback
+        session.delete(analysis.feedback)
+        session.flush()
+    analysis.feedback = Feedback(analysis_id=analysis.id)
+    session.commit()
+    coaching.enqueue(analysis.id)
+    return analysis.feedback
 
 
 def _get(session: Session, analysis_id: str) -> Analysis:

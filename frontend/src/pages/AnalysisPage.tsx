@@ -171,6 +171,7 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
             onClearFocus={() => setFocusKey(null)}
             highlight={highlight}
             onTimeChange={setTime}
+            pose3dUrl={api.pose3dUrl(analysis.id)}
           />
           {serve && <PhaseStrip phases={serve.phases} current={time} onSeek={seek} />}
         </div>
@@ -219,15 +220,10 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
         </Card>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <ComingSoon title="Technique feedback" phase="Phase 4" tone="ai">
-          Plain-language observations generated from the measurements above, with timestamps and clear limits.
-          They are kept visually separate from measured data.
-        </ComingSoon>
-        <ComingSoon title="Professional comparison" phase="Phase 5">
-          Side-by-side playback against a professional reference serve, aligned phase by phase.
-        </ComingSoon>
-      </div>
+      {/* AI coaching feedback (components/FeedbackPanel.tsx) is built but switched off for now. */}
+      <ComingSoon title="Professional comparison" phase="Phase 5">
+        Side-by-side playback against a professional reference serve, aligned phase by phase.
+      </ComingSoon>
     </div>
   )
 }

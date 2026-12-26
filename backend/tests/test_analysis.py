@@ -191,3 +191,51 @@ def test_arm_elevation_is_zero_hanging_and_ninety_level():
     metrics = serve.analyze_serves(smooth(make_sequence()), "side")["serves"][0]["metrics"]
     elevation = next(m for m in metrics if m["key"] == "trophy_arm_elevation")["value"]
     assert 90 <= elevation <= 115
+
+
+def test_power_and_contact_measurements():
+    metrics = {m["key"]: m for m in serve.analyze_serves(smooth(make_sequence()), "side")["serves"][0]["metrics"]}
+    for key in ("hand_speed", "arm_speed", "toss_arm_height", "contact_shoulder_tilt"):
+        assert key in metrics, key
+    # The hand moves faster than the elbow in the swing.
+    assert metrics["hand_speed"]["value"] > metrics["arm_speed"]["value"] > 0
+    assert metrics["hand_speed"]["geometry"]["kind"] == "path"
+    assert metrics["hand_speed"]["note"] is None
+    # At 30 fps speeds say they read low.
+    slow = serve.analyze_serves(smooth(make_sequence(fps=30.0)), "side")["serves"][0]["metrics"]
+    assert "30 fps" in next(m for m in slow if m["key"] == "hand_speed")["note"]
+
+
+def test_shoulder_tilt_survives_the_body_turning():
+    # Turn the shoulders end-on to the camera at contact while keeping their height difference: the tilt read
+    # against the true shoulder width must not jump toward 90°.
+    seq = smooth(make_sequence())
+    result = serve.analyze_serves(seq, "front")["serves"][0]
+    contact = next(p["frame"] for p in result["phases"] if p["key"] == "contact")
+    before = next(m for m in result["metrics"] if m["key"] == "contact_shoulder_tilt")["value"]
+    mid = seq.xy[contact, [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER], 0].mean()
+    seq.xy[contact, [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER], 0] = mid + np.array([0.003, -0.003])
+    after = serve.analyze_serves(seq, "front")["serves"][0]
+    tilt = next(m for m in after["metrics"] if m["key"] == "contact_shoulder_tilt")["value"]
+    assert abs(tilt - before) < 3
+
+
+def test_pose3d_keeps_bone_lengths_and_adds_body_movement(tmp_path):
+    import json
+
+    from app.pipeline.pose import PoseSequence
+    from app.pipeline.runner import _write_pose3d
+
+    seq = make_sequence()
+    rng = np.random.default_rng(1)
+    # A fake 3D estimate: the 2D pose in metres, centred on the hips, with noisy depth.
+    hips = (seq.xy[:, [LM.LEFT_HIP]] + seq.xy[:, [LM.RIGHT_HIP]]) / 2
+    world = np.concatenate([(seq.xy - hips) * 2.0, rng.normal(0, 0.05, (*seq.xy.shape[:2], 1))], axis=-1)
+    seq = smooth(PoseSequence(seq.fps, seq.width, seq.height, seq.times, seq.xy, seq.visibility, world))
+    path = tmp_path / "pose3d.json"
+    _write_pose3d(seq, path)
+    data = json.loads(path.read_text())
+    frames = np.array([f for f in data["frames"] if f])
+    upper_arm = np.linalg.norm(frames[:, LM.RIGHT_ELBOW, :3] - frames[:, LM.RIGHT_SHOULDER, :3], axis=-1)
+    assert upper_arm.std() < 0.002
+    assert np.isfinite(data["floor_y"])

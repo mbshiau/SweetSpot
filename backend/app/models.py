@@ -57,3 +57,21 @@ class Analysis(Base):
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
     video: Mapped[Video] = relationship(back_populates="analyses")
+    feedback: Mapped["Feedback | None"] = relationship(
+        back_populates="analysis", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class Feedback(Base):
+    """AI coaching feedback for one analysis, generated on request."""
+
+    __tablename__ = "feedback"
+
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("analyses.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # generating -> completed | failed
+    status: Mapped[str] = mapped_column(String(16), default="generating")
+    error: Mapped[str | None] = mapped_column(Text)
+    content: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+
+    analysis: Mapped[Analysis] = relationship(back_populates="feedback")

@@ -3,6 +3,13 @@ import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Too
 import type { Metric, Phase, Quality, ServeResult } from '../api'
 import { Badge, Card, ConfidenceBadge, QualityValue } from './ui'
 import { formatTime } from '../format'
+import { unitDecimals } from '../measurement'
+
+const UNIT_NAMES: Record<string, string> = {
+  'TL/s': 'torso lengths per second',
+  TL: 'torso lengths',
+  '×': 'times your head height in the stance',
+}
 import { CHART_COLOURS, useTheme } from '../theme'
 
 export function QualityPanel({ quality }: { quality: Quality }) {
@@ -83,7 +90,9 @@ export function MetricsPanel({ serve, onSeek, focused = null, onFocus }: {
   focused?: string | null
   onFocus?: (metric: Metric) => void
 }) {
-  const angles = serve.metrics.filter((m) => m.unit !== 's')
+  const isPower = (m: Metric) => m.unit === 'TL/s' || m.unit === 'TL'
+  const angles = serve.metrics.filter((m) => m.unit !== 's' && !isPower(m))
+  const power = serve.metrics.filter(isPower)
   const timing = serve.metrics.filter((m) => m.unit === 's')
   angles.sort((a, b) => PHASE_ORDER.indexOf(a.phase) - PHASE_ORDER.indexOf(b.phase))
   return (
@@ -96,6 +105,19 @@ export function MetricsPanel({ serve, onSeek, focused = null, onFocus }: {
           <MetricCard key={m.key} metric={m} onSeek={onSeek} active={focused === m.key} onFocus={onFocus} />
         ))}
       </div>
+      {power.length > 0 && (
+        <>
+          <h3 className="mb-1 mt-6 text-xs font-semibold uppercase tracking-wider text-muted">Power</h3>
+          <p className="mb-2 text-xs text-muted">
+            In torso lengths (TL), so the numbers don't depend on how far you stood from the camera.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {power.map((m) => (
+              <MetricCard key={m.key} metric={m} onSeek={onSeek} compact active={focused === m.key} onFocus={onFocus} />
+            ))}
+          </div>
+        </>
+      )}
       {timing.length > 0 && (
         <>
           <h3 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wider text-muted">Timing</h3>
@@ -117,7 +139,7 @@ function MetricCard({ metric, onSeek, compact = false, active = false, onFocus }
   active?: boolean
   onFocus?: (metric: Metric) => void
 }) {
-  const value = metric.unit === '×' ? metric.value.toFixed(2) : metric.unit === 's' ? metric.value.toFixed(2) : metric.value.toFixed(0)
+  const value = metric.value.toFixed(unitDecimals(metric.unit))
   return (
     <div
       className={`rounded-lg border bg-panel-2 p-4 ${active ? 'border-accent-fg ring-1 ring-accent-fg' : 'border-line'} ${metric.reliable ? '' : 'opacity-80'}`}
@@ -130,7 +152,7 @@ function MetricCard({ metric, onSeek, compact = false, active = false, onFocus }
         {metric.reliable ? (
           <span className="font-mono text-2xl font-semibold text-fg">
             {value}
-            <span className="ml-0.5 text-base text-muted">{metric.unit}</span>
+            <span className="ml-0.5 text-base text-muted" title={UNIT_NAMES[metric.unit]}>{metric.unit}</span>
           </span>
         ) : (
           <span className="font-mono text-2xl font-semibold text-muted" title="Low confidence: shown as a rough estimate only">

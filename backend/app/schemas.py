@@ -52,3 +52,13 @@ class ReanalyzeRequest(BaseModel):
         if self.start_s is not None and self.end_s - self.start_s < 0.5:
             raise ValueError("The selected segment must be at least 0.5 seconds long.")
         return self
+
+
+class FeedbackOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    analysis_id: str
+    status: str
+    error: str | None
+    created_at: datetime
+    content: dict[str, Any] | None

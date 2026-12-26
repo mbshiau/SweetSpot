@@ -78,6 +78,9 @@ class PoseSequence:
     times: np.ndarray  # (N,)
     xy: np.ndarray  # (N, 33, 2)
     visibility: np.ndarray  # (N, 33)
+    # MediaPipe's 3D estimate in metres, centred between the hips (x right, y down, z away from the camera).
+    # Optional: estimators that only produce 2D leave it out.
+    world: np.ndarray | None = None  # (N, 33, 3)
 
     @property
     def n(self) -> int:
@@ -95,6 +98,7 @@ class PoseSequence:
         return PoseSequence(
             self.fps, self.width, self.height,
             self.times[start:end], self.xy[start:end], self.visibility[start:end],
+            None if self.world is None else self.world[start:end],
         )
 
 
@@ -133,15 +137,16 @@ class MediaPipePoseEstimator:
     def estimate(self, frames, fps, width, height, frame_count, on_frame=None) -> PoseSequence:
         """Single pass over an iterator of (index, time, BGR frame)."""
         with _landmarker(self.model_path) as landmarker:
-            times, xys, vis = [], [], []
+            times, xys, vis, worlds = [], [], [], []
             for index, t, frame in frames:
-                xy, v = _detect(landmarker, frame, t)
+                xy, v, w = _detect(landmarker, frame, t)
                 times.append(t)
                 xys.append(xy)
                 vis.append(v)
+                worlds.append(w)
                 if on_frame:
                     on_frame(index, frame)
-        return _sequence(fps, width, height, times, xys, vis)
+        return _sequence(fps, width, height, times, xys, vis, worlds)
 
     def estimate_file(self, path: Path, fps, width, height, frame_count,
                       progress: Callable[[float], None] | None = None) -> PoseSequence:
@@ -176,7 +181,8 @@ class MediaPipePoseEstimator:
         times = [t for part in parts for t in part[0]]
         xys = [x for part in parts for x in part[1]]
         vis = [v for part in parts for v in part[2]]
-        return _sequence(fps, width, height, times, xys, vis)
+        worlds = [w for part in parts for w in part[3]]
+        return _sequence(fps, width, height, times, xys, vis, worlds)
 
 
 def _landmarker(model_path):
@@ -193,7 +199,7 @@ def _landmarker(model_path):
     return vision.PoseLandmarker.create_from_options(options)
 
 
-def _detect(landmarker, frame: np.ndarray, t: float) -> tuple[np.ndarray, np.ndarray]:
+def _detect(landmarker, frame: np.ndarray, t: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     import cv2
     import mediapipe as mp
 
@@ -201,11 +207,15 @@ def _detect(landmarker, frame: np.ndarray, t: float) -> tuple[np.ndarray, np.nda
     result = landmarker.detect_for_video(image, int(round(t * 1000)))
     xy = np.full((NUM_LANDMARKS, 2), np.nan)
     v = np.zeros(NUM_LANDMARKS)
+    world = np.full((NUM_LANDMARKS, 3), np.nan)
     if result.pose_landmarks:
         for j, lm in enumerate(result.pose_landmarks[0][:NUM_LANDMARKS]):
             xy[j] = (lm.x, lm.y)
             v[j] = lm.visibility if lm.visibility is not None else 0.0
-    return xy, v
+        if result.pose_world_landmarks:
+            for j, lm in enumerate(result.pose_world_landmarks[0][:NUM_LANDMARKS]):
+                world[j] = (lm.x, lm.y, lm.z)
+    return xy, v, world
 
 
 def _estimate_chunk(model_path: str, video_path: str, start: int, end: int, warmup: int, report) -> tuple:
@@ -216,23 +226,24 @@ def _estimate_chunk(model_path: str, video_path: str, start: int, end: int, warm
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     first = max(0, start - warmup)
     cap.set(cv2.CAP_PROP_POS_FRAMES, first)
-    times, xys, vis = [], [], []
+    times, xys, vis, worlds = [], [], [], []
     try:
         with _landmarker(model_path) as landmarker:
             for index in range(first, end):
                 ok, frame = cap.read()
                 if not ok:
                     break
-                xy, v = _detect(landmarker, frame, index / fps)
+                xy, v, w = _detect(landmarker, frame, index / fps)
                 if index >= start:
                     times.append(index / fps)
                     xys.append(xy)
                     vis.append(v)
+                    worlds.append(w)
                     if index % 10 == 0:
                         report.put(10)
     finally:
         cap.release()
-    return times, xys, vis
+    return times, xys, vis, worlds
 
 
 class _Counter:
@@ -258,12 +269,13 @@ def _drain(queue) -> int:
             return total
 
 
-def _sequence(fps, width, height, times, xys, vis) -> PoseSequence:
+def _sequence(fps, width, height, times, xys, vis, worlds=None) -> PoseSequence:
     return PoseSequence(
         fps=fps, width=width, height=height,
         times=np.asarray(times, dtype=float),
         xy=np.asarray(xys, dtype=float).reshape(-1, NUM_LANDMARKS, 2),
         visibility=np.asarray(vis, dtype=float).reshape(-1, NUM_LANDMARKS),
+        world=None if worlds is None else np.asarray(worlds, dtype=float).reshape(-1, NUM_LANDMARKS, 3),
     )
 
 
@@ -292,6 +304,7 @@ def fix_side_swaps(seq: PoseSequence, max_gap_s: float = 0.2) -> PoseSequence:
     """
     xy = seq.xy.copy()
     visibility = seq.visibility.copy()
+    world = None if seq.world is None else seq.world.copy()
     px = seq.xy * np.array([seq.width, seq.height], dtype=float)
     detected = ~np.isnan(px[:, 0, 0])
     torso = np.linalg.norm(
@@ -336,8 +349,10 @@ def fix_side_swaps(seq: PoseSequence, max_gap_s: float = 0.2) -> PoseSequence:
                     i = frames[k]
                     xy[i, both] = seq.xy[i, flipped]
                     visibility[i, both] = seq.visibility[i, flipped]
+                    if world is not None:
+                        world[i, both] = seq.world[i, flipped]
                 state = back[k, state]
-    return PoseSequence(seq.fps, seq.width, seq.height, seq.times, xy, visibility)
+    return PoseSequence(seq.fps, seq.width, seq.height, seq.times, xy, visibility, world)
 
 
 def _distance(a: np.ndarray, b: np.ndarray) -> float:
@@ -370,6 +385,7 @@ def remove_glitches(seq: PoseSequence) -> PoseSequence:
     min_jump = GLITCH_MIN_TORSO * float(np.nanmedian(torso))
     xy = seq.xy.copy()
     visibility = seq.visibility.copy()
+    world = None if seq.world is None else seq.world.copy()
     to_px = np.array([seq.width, seq.height], dtype=float)
     for j in GLITCH_JOINTS:
         for width in (1, 2):
@@ -387,7 +403,10 @@ def remove_glitches(seq: PoseSequence) -> PoseSequence:
                         xy[k, j] = e / to_px
                         pts[k] = e
                         visibility[k, j] *= 0.5
-    return PoseSequence(seq.fps, seq.width, seq.height, seq.times, xy, visibility)
+                        if world is not None:
+                            w = (k - i + 1) / (width + 1)
+                            world[k, j] = (1 - w) * world[i - 1, j] + w * world[i + width, j]
+    return PoseSequence(seq.fps, seq.width, seq.height, seq.times, xy, visibility, world)
 
 
 # The upper arm is normally about half a torso length in 2D and very rarely under 0.3 (it only looks shorter
@@ -417,7 +436,7 @@ def flag_collapsed_elbows(seq: PoseSequence) -> PoseSequence:
         upper = np.linalg.norm(px[:, elbow] - px[:, shoulder], axis=-1)
         collapsed = np.isfinite(upper) & (upper < limit)
         visibility[collapsed, elbow] = np.minimum(visibility[collapsed, elbow], COLLAPSED_ELBOW_VISIBILITY)
-    return PoseSequence(seq.fps, seq.width, seq.height, seq.times, seq.xy.copy(), visibility)
+    return PoseSequence(seq.fps, seq.width, seq.height, seq.times, seq.xy.copy(), visibility, seq.world)
 
 
 def smooth(seq: PoseSequence, max_gap_s: float = 0.1, window_s: float = 0.1) -> PoseSequence:
@@ -432,6 +451,7 @@ def smooth(seq: PoseSequence, max_gap_s: float = 0.1, window_s: float = 0.1) -> 
     seq = flag_collapsed_elbows(remove_glitches(fix_side_swaps(seq)))
     xy = seq.xy.copy()
     visibility = seq.visibility.copy()
+    world = None if seq.world is None else seq.world.copy()
     n = seq.n
 
     detected = ~np.isnan(xy[:, 0, 0])
@@ -445,6 +465,8 @@ def smooth(seq: PoseSequence, max_gap_s: float = 0.1, window_s: float = 0.1) -> 
             for k in range(1, gap + 1):
                 w = k / (gap + 1)
                 xy[a + k] = (1 - w) * xy[a] + w * xy[b]
+                if world is not None:
+                    world[a + k] = (1 - w) * world[a] + w * world[b]
                 visibility[a + k] = 0.5 * np.minimum(visibility[a], visibility[b])
     detected = ~np.isnan(xy[:, 0, 0])
 
@@ -461,8 +483,28 @@ def smooth(seq: PoseSequence, max_gap_s: float = 0.1, window_s: float = 0.1) -> 
         for k, c in enumerate(coeffs):
             out += c * padded[k : k + len(segment)]
         xy[start:end] = out
+    if world is not None:
+        # Depth is the noisiest part of the 3D estimate, so it gets a wider window.
+        world = _savgol_runs(world, detected, max(half, int(round(0.15 * seq.fps / 2))))
 
-    return PoseSequence(seq.fps, seq.width, seq.height, seq.times, xy, visibility)
+    return PoseSequence(seq.fps, seq.width, seq.height, seq.times, xy, visibility, world)
+
+
+def _savgol_runs(values: np.ndarray, detected: np.ndarray, half: int) -> np.ndarray:
+    out_all = values.copy()
+    coeffs = _savgol_coefficients(half)
+    for start, end in _runs(detected):
+        if end - start < 2 * half + 1:
+            continue
+        segment = values[start:end]
+        padded = np.concatenate(
+            [np.repeat(segment[:1], half, axis=0), segment, np.repeat(segment[-1:], half, axis=0)]
+        )
+        out = np.zeros_like(segment)
+        for k, c in enumerate(coeffs):
+            out += c * padded[k : k + len(segment)]
+        out_all[start:end] = out
+    return out_all
 
 
 def _savgol_coefficients(half: int, order: int = 2) -> np.ndarray:

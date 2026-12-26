@@ -46,6 +46,10 @@ def pose_path(analysis_id: str) -> Path:
     return analysis_dir(analysis_id) / "pose.json"
 
 
+def pose3d_path(analysis_id: str) -> Path:
+    return analysis_dir(analysis_id) / "pose3d.json"
+
+
 def overlay_path(analysis_id: str) -> Path:
     return analysis_dir(analysis_id) / "overlay.mp4"
 

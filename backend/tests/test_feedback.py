@@ -1,0 +1,125 @@
+import json
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.coaching import service
+from app.coaching.facts import build_facts
+from app.coaching.feedback import FeedbackError, generate_feedback
+from app.db import SessionLocal
+from app.main import app
+from app.models import Analysis, Video
+
+METRICS = {
+    # key: (label, unit, phase, values for serves 1-4)
+    "max_knee_flexion": ("Maximum knee bend", "°", "trophy", [12, 30, 18, 25]),
+    "trophy_trunk_tilt": ("Trunk tilt at trophy", "°", "trophy", [1, 2, 0, 3]),
+    "contact_elbow_angle": ("Hitting elbow at contact", "°", "contact", [166, 174, 170, 172]),
+    "serve_duration": ("Total serve duration", "s", "follow_through", [1.9, 1.93, 2.47, 1.95]),
+}
+
+
+def make_result(view="front", serves=4):
+    out = []
+    for n in range(1, serves + 1):
+        metrics = []
+        for key, (label, unit, phase, values) in METRICS.items():
+            metrics.append({
+                "key": key, "label": label, "value": values[n - 1], "unit": unit, "frame": 30 * n,
+                "time": 10.0 * n + 0.5, "phase": phase, "confidence": {"score": 0.8, "level": "high"},
+                "reliable": True, "description": f"{label}.", "note": None,
+            })
+        out.append({"number": n, "start_time": 10.0 * n, "end_time": 10.0 * n + 2, "contact_time": 10.0 * n + 1,
+                    "metrics": metrics, "phases": [], "confidence": {"score": 0.8, "level": "high"}})
+    return {
+        "stroke_type": "serve", "video": {"fps": 30.0}, "handedness": {"side": "right"}, "serves": out,
+        "quality": {"camera_view": {"label": view, "name": f"{view} view", "confidence": 0.8},
+                    "frame_rate": {"level": "fair", "fps": 30.0},
+                    "suitability": {"level": "limited", "summary": "Some measurements are less reliable."},
+                    "recommendations": ["Record at 60 fps."]},
+    }
+
+
+def observation(**overrides):
+    item = {
+        "type": "strength", "title": "Full extension at contact",
+        "observation": "Your hitting arm is close to straight at contact, about 171° on a typical serve.",
+        "why_it_matters": "A long arm at contact lets you hit the ball higher.", "suggestion": "Keep reaching up.",
+        "drill": "", "certainty": "measured", "metric_keys": ["contact_elbow_angle"], "serve_numbers": [2],
+    }
+    item.update(overrides)
+    return item
+
+
+def fake(reply):
+    return lambda system, user, schema: (json.dumps(reply), "claude-test")
+
+
+def test_facts_respect_the_camera_view():
+    facts = {m["key"]: m for m in build_facts(make_result("front"))["metrics"]}
+    assert not facts["max_knee_flexion"]["usable_for_coaching"]
+    assert "reference" not in facts["trophy_trunk_tilt"] and "sideways" in facts["trophy_trunk_tilt"]["limitation"]
+    assert facts["contact_elbow_angle"]["reference"]["player_median_is"] == "within the range"
+    assert [o["serve"] for o in facts["serve_duration"]["stand_out_serves"]] == [3]
+
+    side = {m["key"]: m for m in build_facts(make_result("side"))["metrics"]}
+    assert side["max_knee_flexion"]["usable_for_coaching"] and "reference" in side["max_knee_flexion"]
+
+
+def test_feedback_keeps_only_supported_observations():
+    reply = {
+        "summary": "A consistent serve with a long arm at contact.",
+        "observations": [
+            observation(),
+            observation(title="Bend your knees more", type="improvement", metric_keys=["max_knee_flexion"]),
+            observation(title="Made-up number", observation="Your elbow reaches 150° at contact."),
+            observation(title="Slow serve", type="consistency", metric_keys=["serve_duration"], serve_numbers=[3],
+                        observation="Serve 3 took 2.47 s, about 0.52 s longer than your typical serve."),
+            observation(title="Film from behind", type="recording", metric_keys=[], serve_numbers=[],
+                        observation="Knee bend cannot be measured from the front."),
+        ],
+        "limitations": ["Measured in 2D from one camera."],
+    }
+    content = generate_feedback(make_result(), fake(reply))
+    titles = [o["title"] for o in content["observations"]]
+    assert titles == ["Full extension at contact", "Slow serve", "Film from behind"]
+    assert content["dropped"] == 2
+    evidence = content["observations"][1]["evidence"]
+    assert evidence == [{"serve": 3, "metric_key": "serve_duration", "label": "Total serve duration", "value": 2.47,
+                         "unit": "s", "time": 30.5, "confidence": "high"}]
+
+
+def test_feedback_fails_when_nothing_passes():
+    reply = {"summary": "", "observations": [observation(metric_keys=["max_knee_flexion"])], "limitations": []}
+    with pytest.raises(FeedbackError):
+        generate_feedback(make_result(), fake(reply))
+
+
+def test_feedback_endpoints():
+    service.set_generator_factory(lambda: fake({"summary": "Good.", "observations": [observation()],
+                                                "limitations": []}))
+    with TestClient(app) as client:
+        with SessionLocal() as session:
+            video = Video(original_filename="serve.mov", duration_s=10, fps=30, width=1280, height=720,
+                          size_bytes=1)
+            analysis = Analysis(video=video, status="completed", stage="completed", progress=1.0,
+                                result=make_result())
+            session.add_all([video, analysis])
+            session.commit()
+            analysis_id = analysis.id
+
+        assert client.get(f"/api/analyses/{analysis_id}/feedback").status_code == 404
+        assert client.post(f"/api/analyses/{analysis_id}/feedback").status_code == 202
+        for _ in range(50):
+            body = client.get(f"/api/analyses/{analysis_id}/feedback").json()
+            if body["status"] != "generating":
+                break
+            time.sleep(0.1)
+        assert body["status"] == "completed", body
+        assert body["content"]["observations"][0]["evidence"][0]["serve"] == 2
+
+        # Regenerating replaces the old feedback; deleting the analysis removes it.
+        assert client.post(f"/api/analyses/{analysis_id}/feedback").status_code == 202
+        assert client.delete(f"/api/analyses/{analysis_id}").status_code == 204
+        assert client.get(f"/api/analyses/{analysis_id}/feedback").status_code == 404

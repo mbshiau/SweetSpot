@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import worker
 from app.api.routes import router
+from app.coaching import service as coaching
 from app.config import get_settings
 from app.db import init_db
 
@@ -15,6 +16,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    coaching.recover()
     worker.start()
     yield
     worker.stop()
