@@ -60,6 +60,17 @@ export function motionAlignment(
   const a = span(shared(own.phases, ref.phases))
   const b = span(shared(ref.phases, own.phases))
   if (!a || !b) return null
+  // Every phase both serves have, in order on both sides: each is matched exactly, and the motion is matched
+  // only between them, so a stretch where the two serves move differently cannot pull a phase out of place
+  // (your trophy position onto their racket drop, say).
+  const refTime = new Map(ref.phases.map((p) => [p.key, p.time]))
+  const anchors: [number, number][] = []
+  for (const p of [...own.phases].sort((x, y) => x.time - y.time)) {
+    const u = refTime.get(p.key)
+    if (u === undefined) continue
+    const last = anchors[anchors.length - 1]
+    if (!last || (p.time > last[0] && u > last[1])) anchors.push([p.time, u])
+  }
 
   const sample = (s: typeof own, from: number, to: number) => {
     const out: { t: number; f: number[] }[] = []
@@ -69,13 +80,18 @@ export function motionAlignment(
     }
     return out
   }
+  if (anchors.length < 2) return null
   const pieces: [number, number][] = []
-  const parts = [[a.from, a.contact, b.from, b.contact]]
-  if (a.to > a.contact && b.to > b.contact) parts.push([a.contact, a.to, b.contact, b.to])
-  for (const [ownFrom, ownTo, refFrom, refTo] of parts) {
+  for (let k = 1; k < anchors.length; k++) {
+    const [ownFrom, refFrom] = anchors[k - 1]
+    const [ownTo, refTo] = anchors[k]
     const x = sample(own, ownFrom, ownTo)
     const y = sample(ref, refFrom, refTo)
-    if (x.length < 2 || y.length < 2) return null
+    if (x.length < 2 || y.length < 2) {
+      // Too short to match the motion (or untracked): straight from one phase to the next.
+      pieces.push([ownFrom, refFrom], [ownTo, refTo])
+      continue
+    }
     for (const [i, j] of warp(x.map((p) => p.f), y.map((p) => p.f))) pieces.push([x[i].t, y[j].t])
   }
   // One reference time per own time (the average where several matched), kept increasing, lightly smoothed.
@@ -88,9 +104,16 @@ export function motionAlignment(
     return near.reduce((s, u) => s + u, 0) / near.length
   })
   for (let i = 1; i < us.length; i++) us[i] = Math.max(us[i], us[i - 1])
-  // Contact exactly on contact.
-  const k = ts.findIndex((t) => Math.abs(t - a.contact) < 0.5 / SAMPLE_HZ)
-  if (k >= 0) us[k] = b.contact
+  // Every phase exactly on its phase, and the moments between two phases between them too (the smoothing above
+  // blends a little across a phase).
+  us = us.map((u, i) => {
+    const t = ts[i]
+    const k = anchors.findIndex(([v]) => v >= t - 0.5 / SAMPLE_HZ)
+    if (k < 0) return u
+    if (Math.abs(anchors[k][0] - t) < 0.5 / SAMPLE_HZ) return anchors[k][1]
+    return k === 0 ? Math.min(u, anchors[0][1]) : Math.min(Math.max(u, anchors[k - 1][1]), anchors[k][1])
+  })
+  for (let i = 1; i < us.length; i++) us[i] = Math.max(us[i], us[i - 1])
 
   return (t: number) => {
     if (t <= ts[0]) return us[0] + (t - ts[0])

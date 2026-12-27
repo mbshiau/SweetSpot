@@ -187,11 +187,12 @@ def fuse(target: tuple[np.ndarray, np.ndarray, float, float], others: list[tuple
         fused, vis_out = ref_pos, ref_vis
     # For `triangulate`: every camera, the target first, with its rotation from the fused motion's axes (the
     # target's, levelled) into its own, the times to sample its 2D tracking at, and its own 3D estimate.
-    views = [{"k": None, "times": times, "swapped": False, "rot": level_t.T, "prior": ref_pos, "vis": ref_vis}]
+    views = [{"k": None, "times": times, "swapped": False, "rot": level_t.T, "raw": pos_t[frames_idx],
+              "vis": ref_vis}]
     for s in shots:
         r = yaw(s["theta"])
         views.append({"k": s["k"], "times": s["times"], "swapped": s["swapped"], "rot": s["level"].T @ r.T,
-                      "prior": s["q"] @ r.T, "vis": s["v"]})
+                      "raw": s["q"] @ s["level"], "vis": s["v"]})
     return fused, vis_out, report, views, level_t
 
 
@@ -220,49 +221,74 @@ def image_arrays(pose2d: dict) -> tuple[np.ndarray, np.ndarray]:
     return px, vis
 
 
+def camera(turn, tilt):
+    """A level camera (no roll), turned `turn` about the vertical and tilted `tilt` down: the rotation (torch,
+    3 x 3) from the motion's axes (y down) into the camera's."""
+    import torch
+
+    c, s = torch.cos(turn), torch.sin(turn)
+    zero, one = torch.zeros_like(turn), torch.ones_like(turn)
+    r_turn = torch.stack([c, zero, -s, zero, one, zero, s, zero, c]).reshape(3, 3)
+    c, s = torch.cos(tilt), torch.sin(tilt)
+    r_tilt = torch.stack([one, zero, zero, zero, c, -s, zero, s, c]).reshape(3, 3)
+    return r_tilt @ r_turn
+
+
+def _turn_and_tilt(rot: np.ndarray) -> tuple[float, float]:
+    """The level camera closest to `rot`: from where it looks."""
+    forward = rot.T @ [0.0, 0.0, 1.0]  # the camera's viewing direction, in the motion's axes
+    return float(np.arctan2(forward[0], forward[2])), float(np.arcsin(np.clip(forward[1], -1, 1)))
+
+
 def triangulate(start: np.ndarray, views: list[dict], iterations: int = 600) -> tuple[np.ndarray, list[dict]]:
     """Solve for one 3D motion (N, 33, 3; y down, hips at the origin) that every camera's 2D tracking agrees with.
 
-    `start` is the first guess (from `fuse`). The first view is the target, whose camera is held fixed. Each view is {"px": (N, 33, 2) pixels on the same timeline, "vis",
-    "rot": its first-guess rotation (3, 3) from the motion's axes into the camera's, "prior": that camera's own 3D
-    estimate in the motion's axes or None}. A camera is treated as distant (no perspective); how big the player
-    is in each frame and where, it works out itself, so a panning or zooming camera is fine. Returns the motion
-    and, per view, its rotation and how far (torso lengths) the 2D tracking is from the motion's projection.
+    `start` is the first guess (from `fuse`). Each view is {"px": (N, 33, 2) pixels on the same timeline, "vis",
+    "rot": a first guess at its rotation (3, 3) from the motion's axes into the camera's, "raw": that camera's own
+    3D estimate in its own axes, or None}. The first view is the target: its turn is held fixed (its axes are
+    the motion's, else the motion and every camera could turn together without changing any picture), but not
+    its tilt. Cameras are level (they turn and tilt, never roll), and distant (no perspective); how big the
+    player is in each frame and where, it works out itself, so a panning or zooming camera is fine. A camera's
+    own 3D estimate counts a little, its depth less. Level cameras filming from several sides also fix which way
+    is up: the motion's y axis is true vertical. Returns the motion and, per view, its rotation and how far
+    (torso lengths) the 2D tracking is from the motion's projection.
     """
     import torch
 
     x0 = torch.tensor(np.nan_to_num(start), dtype=torch.float32)
     x = x0.clone().requires_grad_(True)
-    turns = torch.zeros(len(views), 3, requires_grad=True)
+    angles = torch.tensor([_turn_and_tilt(v["rot"]) for v in views], dtype=torch.float32)
+    angles[0, 0] = 0.0
+    turns = angles[:, 0].clone().requires_grad_(True)
+    tilts = angles[:, 1].clone().requires_grad_(True)
+    free = torch.ones(len(views))
+    free[0] = 0.0
     body = torch.tensor(BODY)
+    depth_w = torch.tensor([1.0, 1.0, DEPTH_TRUST])
     data = []
     for v in views:
         px = v["px"]
         torso = np.nanmedian(np.linalg.norm((px[:, 11] + px[:, 12]) / 2 - (px[:, 23] + px[:, 24]) / 2, axis=-1))
         vis = np.where(np.isnan(px).any(-1), 0.0, v["vis"])
+        raw = v.get("raw")
         data.append({
             "u": torch.tensor(np.nan_to_num(px) / torso, dtype=torch.float32),
             "w": torch.tensor(vis, dtype=torch.float32),
-            "rot": torch.tensor(v["rot"], dtype=torch.float32),
-            "prior": None if v.get("prior") is None else torch.tensor(np.nan_to_num(v["prior"]), dtype=torch.float32),
-            "prior_w": None if v.get("prior") is None else torch.tensor(
-                (~np.isnan(v["prior"]).any(-1)).astype(float) * v["vis"], dtype=torch.float32),
+            "raw": None if raw is None else torch.tensor(np.nan_to_num(raw), dtype=torch.float32),
+            "raw_w": None if raw is None else torch.tensor(
+                (~np.isnan(raw).any(-1)).astype(float) * v["vis"], dtype=torch.float32),
         })
-    from app.body.smpl import rodrigues
-
     bones = torch.tensor(BONES)
     length0 = (x0[:, bones[:, 0]] - x0[:, bones[:, 1]]).norm(dim=-1).median(dim=0).values
     log_len = torch.log(length0.clamp(min=0.02)).clone().requires_grad_(True)
-    opt = torch.optim.Adam([x, turns, log_len], lr=0.01)
+    opt = torch.optim.Adam([x, turns, tilts, log_len], lr=0.01)
 
-    # The first camera (the target) stays put: its axes are the motion's, and otherwise the motion and every
-    # camera could turn together without changing any picture.
-    free = torch.ones(len(views), 1)
-    free[0] = 0.0
+    def rotation(k):
+        return camera(turns[k] * free[k], tilts[k])
 
     def project(d, k):
-        r = rodrigues((turns * free)[k : k + 1])[0] @ d["rot"]
-        p = (x @ r.T)[..., :2]  # (N, 33, 2) in metres, camera axes
+        seen = x @ rotation(k).T  # (N, 33, 3) in the camera's axes
+        p = seen[..., :2]
         w = d["w"]
         # Best scale and offset per frame (weighted least squares), so only the shape has to match.
         wb = w[:, body]
@@ -276,19 +302,20 @@ def triangulate(start: np.ndarray, views: list[dict], iterations: int = 600) -> 
         # In torso lengths of the picture, then as metres for a 0.5 m torso: dividing by the scale instead
         # would let the motion shrink to make its misses look smaller.
         res = (s[:, None, None] * dp - du) * 0.5
-        return res, wb
+        return res, wb, seen
 
     for _ in range(iterations):
         opt.zero_grad()
         loss = 0.0
         for k, d in enumerate(data):
-            res, wb = project(d, k)
+            res, wb, seen = project(d, k)
             dist = res.norm(dim=-1)
             huber = torch.where(dist < 0.05, 0.5 * dist**2, 0.05 * (dist - 0.025))
             loss = loss + (wb * huber).sum() / wb.sum().clamp(min=1)
-            if d["prior"] is not None:
-                diff = (x - d["prior"])[:, body]
-                loss = loss + PRIOR_3D * (d["prior_w"][:, body, None] * diff**2).sum() / d["prior_w"].sum().clamp(min=1)
+            if d["raw"] is not None:
+                diff = ((seen - d["raw"]) * depth_w)[:, body]
+                rw = d["raw_w"][:, body, None]
+                loss = loss + PRIOR_3D * (rw * diff**2).sum() / d["raw_w"].sum().clamp(min=1)
         length = (x[:, bones[:, 0]] - x[:, bones[:, 1]]).norm(dim=-1)
         loss = loss + BONE_WEIGHT * ((length - log_len.exp()) ** 2).mean()
         if len(x) > 2:
@@ -302,11 +329,10 @@ def triangulate(start: np.ndarray, views: list[dict], iterations: int = 600) -> 
     report = []
     with torch.no_grad():
         for k, d in enumerate(data):
-            res, wb = project(d, k)
+            res, wb, _ = project(d, k)
             dist = res.norm(dim=-1)
             err = float((wb * dist).sum() / wb.sum().clamp(min=1)) / 0.5  # torso ~ 0.5 m
-            r = rodrigues((turns * free)[k : k + 1])[0] @ d["rot"]
-            report.append({"rot": r.numpy(), "error_torso": round(err, 3)})
+            report.append({"rot": rotation(k).numpy(), "error_torso": round(err, 3)})
     return x.detach().numpy(), report
 
 
@@ -324,12 +350,12 @@ def _shape(px: np.ndarray) -> np.ndarray:
     return (px - hips[:, None]) / torso[:, None, None]
 
 
-def combine(target: dict, others: list[dict], lo: int, hi: int) -> tuple[list, list[dict]]:
+def combine(target: dict, others: list[dict], lo: int, hi: int) -> tuple[list, list[dict], list[float]]:
     """The target's serve, frames lo..hi of its pose3d, rebuilt from every camera angle.
 
     Each shot is {"pose3d": its pose3d.json, "pose2d": its pose.json, "contact": its serve's contact time (s)}.
-    Returns pose3d frames for lo..hi (33 x [x, y, z, visibility], in the target camera's axes like MediaPipe's)
-    and a report per other shot.
+    Returns pose3d frames for lo..hi (33 x [x, y, z, visibility], in the target camera's axes like MediaPipe's),
+    a report per other shot, and which way is up in those axes (a unit vector; y points down).
     """
     def unpack(shot):
         pos, vis = arrays(shot["pose3d"]["frames"])
@@ -359,7 +385,7 @@ def combine(target: dict, others: list[dict], lo: int, hi: int) -> tuple[list, l
             if same < SAME_FOOTAGE:
                 report[v["k"]].update(used=False, why="the same footage as the target")
                 continue
-        cams.append({"k": v["k"], "px": px, "vis": vis, "rot": v["rot"], "prior": v["prior"]})
+        cams.append({"k": v["k"], "px": px, "vis": vis, "rot": v["rot"], "raw": v["raw"]})
     motion, fits = triangulate(fused, cams)
     kept = [c for c, f in zip(cams, fits) if c["k"] is None or f["error_torso"] <= MAX_MISS]
     for c, f in zip(cams, fits):
@@ -375,7 +401,9 @@ def combine(target: dict, others: list[dict], lo: int, hi: int) -> tuple[list, l
     seen = np.zeros((n, 33))
     for c in kept:
         seen = np.maximum(seen, c["vis"])
-    raw = motion @ level
+    # Into the target camera's own axes, as it ended up (level, tilted).
+    raw = motion @ fits[0]["rot"].T
     frames = [[[*map(float, raw[i, j].round(4)), round(float(seen[i, j]), 3)] for j in range(33)]
               for i in range(n)]
-    return frames[: hi - lo], report
+    up = fits[0]["rot"] @ np.array([0.0, -1.0, 0.0])
+    return frames[: hi - lo], report, [round(float(u), 5) for u in up]

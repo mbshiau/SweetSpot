@@ -141,8 +141,10 @@ def _combine_angles(analysis_id: str, angles: list[str], folder: Path, serves: l
     for sv in serves:
         target = shot(analysis_id, sv["number"])
         lo, hi = body_service.serve_range(sv, fps, len(data["frames"]), data["frames"])
-        frames, report = multiview.combine(target, others, lo, hi)
+        frames, report, up = multiview.combine(target, others, lo, hi)
         data["frames"][lo:hi] = frames
+        # The cameras together know which way is up, so the body fit need not guess it.
+        data.setdefault("up", {})[str(sv["number"])] = up
         used = [r for r in report if r.get("used")]
         most = max(most, 1 + len(used))
         for aid, r in zip(angles, report):

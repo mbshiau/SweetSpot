@@ -65,7 +65,8 @@ const GOLD = '#ffc838'
 /** Gold that is dim where the surface faces you and bright at its edges, like a glowing outline. */
 function glowMaterial(colour: string): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: { colour: { value: new THREE.Color(colour) } },
+    // strength dims it (1 = full), for a pose that is held rather than moving.
+    uniforms: { colour: { value: new THREE.Color(colour) }, strength: { value: 1 } },
     transparent: true,
     // Added on top of what is behind it, so it glows against the dark court.
     blending: THREE.AdditiveBlending,
@@ -80,12 +81,13 @@ function glowMaterial(colour: string): THREE.ShaderMaterial {
       }`,
     fragmentShader: `
       uniform vec3 colour;
+      uniform float strength;
       varying vec3 vNormal;
       varying vec3 vView;
       void main() {
         float edge = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.2);
         vec3 c = mix(colour * 0.3, mix(colour, vec3(1.0, 0.98, 0.85), 0.6) * 1.6, edge);
-        gl_FragColor = vec4(c, 0.3 + 0.7 * edge);
+        gl_FragColor = vec4(c * strength, (0.3 + 0.7 * edge) * strength);
       }`,
   })
 }
@@ -290,6 +292,16 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
     const serveTo = times.length ? Math.max(...times) : Infinity
     let wasOutside = false
     let wasEnded = false
+    // How far the reference's serve goes: its last phase, or further where its body was built further (up to
+    // the end of its clip or a camera cut).
+    const refEnd = (() => {
+      if (!reference || !compare) return null
+      const last = compare.refPhases.length ? Math.max(...compare.refPhases.map((p) => p.time)) : null
+      const meta = meshes?.ref?.meta
+      const bodyEnd = meta ? (meta.first_frame + meta.step * (meta.n_frames - 1)) / reference.fps : null
+      if (last === null) return bodyEnd
+      return bodyEnd === null ? last : Math.max(last, bodyEnd)
+    })()
 
     let shown = -1
     let shownLayout = layoutRef.current
@@ -320,16 +332,18 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
         follow.set(hips.x, 0, hips.z)
       }
       if (refFigure && reference && compare && align) {
-        const refTime = motion ? motion(time) : alignTime(time, compare.ownPhases, compare.refPhases)
-        const refFrame = Math.max(0, Math.min(reference.frames.length - 1, refTime * reference.fps))
+        const matched = motion ? motion(time) : alignTime(time, compare.ownPhases, compare.refPhases)
         const refTimes = compare.refPhases.map((p) => p.time)
-        const inRefServe = !refTimes.length
-          || (refTime >= Math.min(...refTimes) - 0.5 / reference.fps && refTime <= Math.max(...refTimes) + 0.5 / reference.fps)
-        // A pro clip can end before its serve does (a camera cut after contact): say so rather than freeze.
-        const ended = refTimes.length > 0 && refTime > Math.max(...refTimes) + 0.5 / reference.fps
+        const inRefServe = !refTimes.length || matched >= Math.min(...refTimes) - 0.5 / reference.fps
+        // A pro clip often ends soon after contact (the camera cuts away), before your serve does: then his last
+        // pose is held, dimmed, rather than him vanishing.
+        const ended = refEnd !== null && matched > refEnd + 0.5 / reference.fps
+        const refTime = refEnd !== null ? Math.min(matched, refEnd) : matched
+        const refFrame = Math.max(0, Math.min(reference.frames.length - 1, refTime * reference.fps))
         if (ended !== wasEnded) {
           wasEnded = ended
           setRefEnded(ended)
+          refMaterial.uniforms.strength.value = ended ? 0.4 : 1
         }
         const rk = inRefServe ? blendFrames(reference.frames, refFrame) : null
         refFigure.group.visible = !!rk
@@ -466,7 +480,7 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
               <div className="flex items-center gap-2">
                 <span className="size-2.5 rounded-full" style={{ background: GOLD, boxShadow: `0 0 6px ${GOLD}` }} />
                 {reference ? compare.name : refError ?? 'Loading…'}
-                {reference && refEnded && <span className="text-white/50">(clip ends here)</span>}
+                {reference && refEnded && <span className="text-white/50">(clip ended: last pose held)</span>}
                 {compare.mirror && <span className="text-white/60">(mirrored)</span>}
               </div>
             </div>

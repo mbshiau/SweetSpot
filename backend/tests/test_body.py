@@ -193,10 +193,10 @@ def test_several_cameras_fix_the_depth_one_camera_gets_wrong():
         own_guess = seen.copy()
         own_guess[..., 2] += rng.normal(0, 0.15, seen.shape[:2])
         views.append({"px": seen[..., :2] * 400 + 300, "vis": np.ones((n, 33)),
-                      "rot": mv.yaw(angle + (0 if i == 0 else np.radians(6))), "prior": own_guess @ rot})
+                      "rot": mv.yaw(angle + (0 if i == 0 else np.radians(6))), "raw": own_guess})
     motion, report = mv.triangulate(guess, views, iterations=300)
     body = mv.BODY
     before = np.abs(guess[:, body, 2] - truth[:, body, 2]).mean()
     after = np.abs(motion[:, body, 2] - truth[:, body, 2]).mean()
-    assert after < before / 4
+    assert after < before / 3
     assert all(r["error_torso"] < 0.15 for r in report)

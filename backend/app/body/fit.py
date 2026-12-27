@@ -150,15 +150,20 @@ def _level(pos: np.ndarray, standing: int) -> np.ndarray:
     return _levelling(pos, standing)[0]
 
 
-def _levelling(pos: np.ndarray, standing: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _levelling(pos: np.ndarray, standing: int,
+               known_up: list[float] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Rotate so the standing player (ankles to shoulders, at the start) is upright; also returns the rotation and
     the point it turns about, (levelled, r, centre) with levelled = (pos - centre) @ r.T + centre.
 
     A camera filmed from the stands or held at an angle tilts the whole 3D pose; standing before the toss, a
-    player is close to vertical, so that is taken as the true vertical.
+    player is close to vertical, so that is taken as the true vertical, unless `known_up` (in the pose's own
+    axes, y down) says which way is up.
     """
     s = pos[:standing]
-    up = ((s[:, 11] + s[:, 12]) / 2 - (s[:, 27] + s[:, 28]) / 2).mean(0)
+    if known_up is not None:
+        up = to_scene(np.asarray(known_up, dtype=float))
+    else:
+        up = ((s[:, 11] + s[:, 12]) / 2 - (s[:, 27] + s[:, 28]) / 2).mean(0)
     up /= np.linalg.norm(up) + 1e-9
     axis = np.cross(up, [0.0, 1.0, 0.0])
     sin, cos = np.linalg.norm(axis), up[1]
@@ -206,7 +211,8 @@ def _limit_tensors() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
 
 def fit(model: SMPL, frames: list, iterations: int = 300,
         progress: Callable[[float], None] | None = None, fps: float = 30.0, floor: float | None = None,
-        foot_lift: np.ndarray | None = None, image: np.ndarray | None = None, pose_prior=None) -> dict:
+        foot_lift: np.ndarray | None = None, image: np.ndarray | None = None, pose_prior=None,
+        up: list[float] | None = None) -> dict:
     """Fit the body to `frames` (pose3d frames: 33 x [x, y, z, visibility] or None), sampled at `fps`.
 
     The serve is levelled, and the body stands on a floor found from the standing feet; `floor` (scene y) is
@@ -215,13 +221,14 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
     in the video is treated as off the ground and lifted at least that much. `image` (N, 33, 2) is where each
     landmark is in the video, in the 3D pose's own x and y (metres, y down); NaN where unknown. MediaPipe's
     tracking in the image is far more accurate than its 3D estimate, so the body is fitted to line up with the
-    video, and the 3D estimate mostly supplies depth.
+    video, and the 3D estimate mostly supplies depth. `up` is which way is up in the 3D pose's axes (y down),
+    where it is known (from several cameras); otherwise the player is taken to stand upright at the start.
     Returns {"vertices": (N, V, 3) float32 in scene coordinates, "betas", "error_cm"}.
     """
     pos, conf = _targets(frames)
     n = len(pos)
     standing = max(2, min(n, round(STANDING_S * fps)))
-    pos, level_r, level_c = _levelling(pos, standing)
+    pos, level_r, level_c = _levelling(pos, standing, up)
     # Light smoothing of the tracked points: more for the trunk and legs than for the arms.
     arms = [13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
     rest = [i for i in range(33) if i not in arms]

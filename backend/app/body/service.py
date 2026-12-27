@@ -20,7 +20,7 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="body")
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
 # Raise when the fitting changes, so bodies built earlier are rebuilt (they then count as missing).
-FIT_VERSION = 15
+FIT_VERSION = 16
 # Seconds of motion kept before the starting position and after the recovery.
 MARGIN_S = 0.25
 
@@ -194,29 +194,37 @@ def foot_lift(pose2d: dict, pose3d: dict, window_s: float = 0.8) -> np.ndarray:
     return np.clip(lift, 0, None)
 
 
-def image_targets(pose2d: dict, pose3d: dict) -> np.ndarray:
+def image_targets(pose2d: dict, pose3d: dict, window_s: float = 0.25) -> np.ndarray:
     """Every landmark's place in the video, in the 3D pose's own x and y (metres, y down): (N, 33, 2), NaN where
-    untracked. Pixels are scaled with the 3D pose's torso length against the torso in the image, and anchored so
-    the hips land where the 3D pose has them.
+    untracked. Pixels are scaled frame by frame (a camera may zoom), from the body's limbs and torso as the 3D
+    pose sees them from the camera (x and y only, so a limb pointing at the camera is short in both) against the
+    same in the image, over `window_s` seconds either side; and anchored so the hips land where the 3D pose has
+    them.
     """
     w, h = pose2d["width"], pose2d["height"]
+    fps = float(pose3d.get("fps") or pose2d.get("fps") or 30.0)
     n = len(pose3d["frames"])
     out = np.full((n, 33, 2), np.nan)
-    ratios = []
+    segments = [(11, 12), (23, 24), (11, 23), (12, 24), (23, 25), (24, 26), (25, 27), (26, 28)]
+    ratio = np.full(n, np.nan)
     pairs = []
     for i, (a, b) in enumerate(zip(pose2d["frames"], pose3d["frames"])):
         if not a or not b:
             continue
         a = np.asarray(a, dtype=float)[:, :2] * [w, h]
         b = np.asarray(b, dtype=float)[:, :3]
-        px = np.linalg.norm((a[11] + a[12]) / 2 - (a[23] + a[24]) / 2)
-        if px > 20:
-            ratios.append(np.linalg.norm((b[11] + b[12]) / 2 - (b[23] + b[24]) / 2) / px)
+        px = sum(np.linalg.norm(a[j] - a[k]) for j, k in segments)
+        m = sum(np.linalg.norm(b[j, :2] - b[k, :2]) for j, k in segments)
+        if px > 40:
+            ratio[i] = m / px
         pairs.append((i, a, b))
-    if not ratios:
+    if not np.isfinite(ratio).any():
         return out
-    scale = float(np.median(ratios))
+    radius = max(1, round(window_s * fps))
+    overall = float(np.nanmedian(ratio))
     for i, a, b in pairs:
+        near = ratio[max(0, i - radius): i + radius + 1]
+        scale = float(np.nanmedian(near)) if np.isfinite(near).any() else overall
         hips_px = (a[23] + a[24]) / 2
         hips_m = (b[23, :2] + b[24, :2]) / 2
         out[i] = (a - hips_px) * scale + hips_m
@@ -241,8 +249,9 @@ def build(pose3d_path: Path, serve: dict, folder: Path, progress=None, pose2d_pa
         pose2d = json.loads(pose2d_path.read_text())
         lift = foot_lift(pose2d, data)[lo:hi:step]
         image = image_targets(pose2d, data)[lo:hi:step]
+    up = (data.get("up") or {}).get(str(serve["number"]))
     result = fit(_model(), frames, progress=progress, fps=fps / step, floor=-float(data["floor_y"]),
-                 foot_lift=lift, image=image, pose_prior=_pose_prior())
+                 foot_lift=lift, image=image, pose_prior=_pose_prior(), up=up)
     write(folder, serve["number"], result["vertices"], first_frame=lo, step=step, fps=fps,
           error_cm=result["error_cm"])
     log.info("Built body for serve %d (%d frames, median joint error %.1f cm)", serve["number"], len(frames),
