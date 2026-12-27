@@ -1,0 +1,1 @@
+{"serve": 1, "first_frame": 96, "step": 2, "fps": 60.0, "n_frames": 79, "n_vertices": 6890, "error_cm": 9.6, "version": 15, "model": "SMPL_MALE.pkl + gmm_08.pkl"}

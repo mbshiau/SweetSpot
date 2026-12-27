@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { createMannequin } from '../mannequin'
+import type { Phase } from '../api'
+import { alignTime, mirrorIndex, motionAlignment } from '../compare'
+import { createBodyMesh, loadBody, loadFaces, type BodyData, type BodySource } from '../body'
 
 export type Pose3D = {
   fps: number
@@ -19,43 +22,193 @@ const VIEWS = {
 } as const
 type View = keyof typeof VIEWS
 
+const UP = new THREE.Vector3(0, 1, 0)
 const toScene = (p: number[]) => new THREE.Vector3(p[0], -p[1], -p[2])
+
+/** A reference serve (such as a professional's) shown alongside the player, aligned phase by phase. */
+export type CompareSpec = {
+  url: string
+  name: string
+  ownPhases: Phase[]
+  refPhases: Phase[]
+  /** Mirror the reference left to right (a left-handed reference for a right-handed player, or the reverse). */
+  mirror: boolean
+  ownHand: 'left' | 'right'
+  refHand: 'left' | 'right'
+}
+export type CompareLayout = 'side' | 'overlay'
+
+async function loadPose3D(url: string): Promise<Pose3D> {
+  const r = await fetch(url)
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? 'Could not load the 3D pose.')
+  return r.json()
+}
+
+/** Direction the hip line points in the ground plane, in radians. */
+function hipYaw(p: THREE.Vector3[]): number {
+  const v = p[24].clone().sub(p[23])
+  return Math.atan2(v.z, v.x)
+}
+
+function hipCentre(p: THREE.Vector3[]): THREE.Vector3 {
+  const c = p[23].clone().add(p[24]).multiplyScalar(0.5)
+  return c.setY(0)
+}
+
+const NO_BODIES = { own: null, ref: null }
+const NO_PHASES: Phase[] = []
+const BACKGROUND = '#111214'
+const FLOOR = '#0b2152'
+const PLAYER = '#7f8fe6'
+const GOLD = '#ffc838'
+
+/** Gold that is dim where the surface faces you and bright at its edges, like a glowing outline. */
+function glowMaterial(colour: string): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { colour: { value: new THREE.Color(colour) } },
+    transparent: true,
+    // Added on top of what is behind it, so it glows against the dark court.
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vView;
+      void main() {
+        vec4 position = modelViewMatrix * vec4(position, 1.0);
+        vNormal = normalize(normalMatrix * normal);
+        vView = normalize(-position.xyz);
+        gl_Position = projectionMatrix * position;
+      }`,
+    fragmentShader: `
+      uniform vec3 colour;
+      varying vec3 vNormal;
+      varying vec3 vView;
+      void main() {
+        float edge = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 2.2);
+        vec3 c = mix(colour * 0.3, mix(colour, vec3(1.0, 0.98, 0.85), 0.6) * 1.6, edge);
+        gl_FragColor = vec4(c, 0.3 + 0.7 * edge);
+      }`,
+  })
+}
+
+/** A figure drawn as a depth-only pass and then a colour pass (render order `order` and `order + 1`). */
+function shellFigure(scene: THREE.Scene, colour: THREE.Material, depth: THREE.Material, order: number) {
+  const layers = [depth, colour].map((material, i) => {
+    const m = createMannequin({ body: material, accent: material, unsure: material })
+    m.group.traverse((o) => {
+      o.renderOrder = order + i
+    })
+    scene.add(m.group)
+    return m
+  })
+  const group = {
+    set visible(v: boolean) {
+      layers.forEach((l) => (l.group.visible = v))
+    },
+  }
+  return {
+    group,
+    update: (points: THREE.Vector3[], visibility: number[]) => layers.forEach((l) => l.update(points, visibility)),
+    dispose: () => layers.forEach((l) => l.dispose()),
+  }
+}
+
+/** Landmarks at a fractional frame, blended between the two nearest tracked frames (or the nearer one alone). */
+function blendFrames(frames: (number[][] | null)[], f: number): number[][] | null {
+  const i0 = Math.floor(f)
+  const i1 = Math.min(frames.length - 1, i0 + 1)
+  const a = frames[i0]
+  const b = frames[i1]
+  const t = f - i0
+  if (!a || !b || t < 1e-3) return t < 0.5 ? a ?? b : b ?? a
+  return a.map((p, j) => p.map((v, k) => v + (b[j][k] - v) * t))
+}
+
+function nearestFrame(data: Pose3D, frame: number): number {
+  for (let d = 0; d < 15; d++) {
+    if (data.frames[frame - d]) return frame - d
+    if (data.frames[frame + d]) return frame + d
+  }
+  return frame
+}
 
 /**
  * The player's pose in 3D, following the video's current time. MediaPipe's 3D estimate from a single camera:
  * the shape of the pose is plausible, but depth (toward and away from the camera) is the least certain part.
  */
-export function Pose3DView({ url, video, highlight = [] }: {
+export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, layout = 'side', bodies = NO_BODIES }: {
   url: string
   video: RefObject<HTMLVideoElement | null>
-  highlight?: number[]
+  /** The serve's phases: the 3D view shows the serve from its first phase (starting position) to its last (recovery). */
+  phases?: Phase[]
+  /** Keep the same object while the comparison is unchanged: a new one rebuilds the scene. */
+  compare?: CompareSpec | null
+  layout?: CompareLayout
+  /** Realistic bodies for your serve and the reference serve, where built; elsewhere the simple figure shows. */
+  bodies?: { own: BodySource | null; ref: BodySource | null }
 }) {
   const mountRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<(view: View) => void>(() => {})
   const [data, setData] = useState<Pose3D | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [outside, setOutside] = useState(false)
+  const [refEnded, setRefEnded] = useState(false)
+  // The serve's span as a string, so a new but equal list of phases does not rebuild the scene.
+  const phaseTimes = phases.map((p) => p.time).join(',')
+
+  const [refState, setRefState] = useState<{ url: string; data?: Pose3D; error?: string } | null>(null)
+  const layoutRef = useRef(layout)
+  useEffect(() => {
+    layoutRef.current = layout
+  }, [layout])
 
   useEffect(() => {
     let cancelled = false
-    fetch(url)
-      .then(async (r) => {
-        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail ?? 'Could not load the 3D pose.')
-        return r.json() as Promise<Pose3D>
-      })
-      .then((d) => !cancelled && setData(d), (e: Error) => !cancelled && setError(e.message))
+    loadPose3D(url).then((d) => !cancelled && setData(d), (e: Error) => !cancelled && setError(e.message))
     return () => {
       cancelled = true
     }
   }, [url])
 
+  const refUrl = compare?.url
+  useEffect(() => {
+    if (!refUrl) return
+    let cancelled = false
+    loadPose3D(refUrl).then(
+      (d) => !cancelled && setRefState({ url: refUrl, data: d }),
+      (e: Error) => !cancelled && setRefState({ url: refUrl, error: e.message }),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [refUrl])
+  const [loadedBodies, setLoadedBodies] = useState<{
+    key: string; faces: Uint16Array; own: BodyData | null; ref: BodyData | null
+  } | null>(null)
+  const bodyKey = `${bodies.own?.url ?? ''}|${bodies.ref?.url ?? ''}`
+  useEffect(() => {
+    if (!bodies.own && !bodies.ref) return
+    let cancelled = false
+    Promise.all([
+      loadFaces(),
+      bodies.own ? loadBody(bodies.own) : null,
+      bodies.ref ? loadBody(bodies.ref) : null,
+    ]).then(([faces, own, ref]) => !cancelled && setLoadedBodies({ key: bodyKey, faces, own, ref }), () => {})
+    return () => {
+      cancelled = true
+    }
+  }, [bodies, bodyKey])
+  const meshes = bodyKey !== '|' && loadedBodies?.key === bodyKey ? loadedBodies : null
+
+  const current = compare && refState?.url === compare.url ? refState : null
+  const reference = current?.data ?? null
+  const refError = current?.error ?? null
+
   useEffect(() => {
     const mount = mountRef.current
     if (!data || !mount) return
 
-    const styles = getComputedStyle(document.documentElement)
-    const colour = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color(colour('--color-panel-2', '#161c25'))
+    scene.background = new THREE.Color(BACKGROUND)
 
     const camera = new THREE.PerspectiveCamera(35, 1, 0.05, 50)
     const renderer = new THREE.WebGLRenderer({ antialias: true })
@@ -65,42 +218,148 @@ export function Pose3DView({ url, video, highlight = [] }: {
     controls.enableDamping = true
     controls.target.set(0, 0, 0)
 
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 1.8))
+    // The player is drawn in a second pass over the floor and the reference, so you always show through the
+    // reference's glow, even where it stands in front of you.
+    const playerScene = new THREE.Scene()
+    renderer.autoClear = false
+    playerScene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 1.8))
     const key = new THREE.DirectionalLight(0xffffff, 1.5)
     key.position.set(2, 4, 3)
-    scene.add(key)
+    playerScene.add(key)
     const rim = new THREE.DirectionalLight(0xffffff, 0.8)
     rim.position.set(-3, 2, -3)
-    scene.add(rim)
+    playerScene.add(rim)
 
     const floorY = -data.floor_y
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(2.2, 64),
-      new THREE.MeshStandardMaterial({ color: colour('--color-chart-2', '#5fb4ff'), transparent: true, opacity: 0.18 }),
-    )
+    // A wide court-blue floor that fades into the dark background in the distance.
+    scene.fog = new THREE.Fog(BACKGROUND, 6, 14)
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial({ color: FLOOR }))
     floor.rotation.x = -Math.PI / 2
     floor.position.y = floorY
     scene.add(floor)
-    const grid = new THREE.GridHelper(4.4, 22, 0x64748b, 0x334155)
+    const grid = new THREE.GridHelper(12, 24, 0x1e3a78, 0x15306a)
     grid.position.y = floorY + 0.001
     scene.add(grid)
 
-    // A soft, matte finish like a clay figure; the hitting arm keeps the app's accent colour.
-    const bodyMaterial = new THREE.MeshStandardMaterial({ color: colour('--color-ai', '#9b8cff'), roughness: 0.75 })
-    const armMaterial = new THREE.MeshStandardMaterial({ color: colour('--color-accent', '#c8f04a'), roughness: 0.7 })
-    const unsureMaterial = new THREE.MeshStandardMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.45 })
-    const figure = createMannequin({ body: bodyMaterial, accent: armMaterial, unsure: unsureMaterial, accentJoints: highlight })
-    scene.add(figure.group)
+    // You: a see-through blue figure. The reference: a glowing gold outline. Each figure first writes only its
+    // depth, then draws its colour, so it shows as one clean shell instead of overlapping see-through parts.
+    const playerMaterial = new THREE.MeshStandardMaterial({
+      color: PLAYER, roughness: 0.55, emissive: PLAYER, emissiveIntensity: 0.3, transparent: true, opacity: 0.7,
+    })
+    const refMaterial = glowMaterial(GOLD)
+    const depthMaterial = new THREE.MeshBasicMaterial({ colorWrite: false })
+    // The reference draws first, so it shows faintly through you where it is behind you.
+    const figure = shellFigure(playerScene, playerMaterial, depthMaterial, 1)
+    const refFigure = reference && compare ? shellFigure(scene, refMaterial, depthMaterial, 1) : null
+    const ownMesh = meshes?.own ? createBodyMesh(playerScene, meshes.own, meshes.faces, playerMaterial, depthMaterial, 3) : null
+    const refMesh = meshes?.ref && reference && compare
+      ? createBodyMesh(scene, meshes.ref, meshes.faces, refMaterial, depthMaterial, 3)
+      : null
+    const refMatrix = new THREE.Matrix4()
+    const refPoints = (kp: number[][]) => {
+      const pts = kp.map(toScene)
+      return compare!.mirror ? pts.map((_, j) => pts[mirrorIndex(j)].clone().setX(-pts[mirrorIndex(j)].x)) : pts
+    }
+    const startOf = (phases: Phase[], d: Pose3D) =>
+      nearestFrame(d, phases.find((p) => p.key === 'start')?.frame ?? phases[0]?.frame ?? 0)
+    let align: { turn: number; from: THREE.Vector3; to: THREE.Vector3; lift: number } | null = null
+    if (reference && compare) {
+      const own = data.frames[startOf(compare.ownPhases, data)]
+      const ref = reference.frames[startOf(compare.refPhases, reference)]
+      if (own && ref) {
+        const ownPts = own.map(toScene)
+        const refPts = refPoints(ref)
+        align = {
+          turn: hipYaw(refPts) - hipYaw(ownPts),
+          from: hipCentre(refPts),
+          to: hipCentre(ownPts),
+          lift: reference.floor_y - data.floor_y,
+        }
+      }
+    }
+
+    // Line the reference up with you by the motion itself (falling back to the phases where that is not possible).
+    const motion = reference && compare
+      ? motionAlignment(
+        { frames: data.frames, fps: data.fps, phases: compare.ownPhases, hitting: compare.ownHand },
+        { frames: reference.frames, fps: reference.fps, phases: compare.refPhases, hitting: compare.refHand },
+      )
+      : null
+    const times = phaseTimes ? phaseTimes.split(',').map(Number) : []
+    const serveFrom = times.length ? Math.min(...times) : -Infinity
+    const serveTo = times.length ? Math.max(...times) : Infinity
+    let wasOutside = false
+    let wasEnded = false
 
     let shown = -1
-    const pose = (frame: number) => {
-      const kp = data.frames[frame]
-      figure.group.visible = !!kp
+    let shownLayout = layoutRef.current
+    const pose = (time: number) => {
+      // Only the serve itself, from the starting position to recovery.
+      const out = time < serveFrom - 0.5 / data.fps || time > serveTo + 0.5 / data.fps
+      if (out !== wasOutside) {
+        wasOutside = out
+        setOutside(out)
+      }
+      if (out) {
+        figure.group.visible = false
+        ownMesh?.hide()
+        if (refFigure) refFigure.group.visible = false
+        refMesh?.hide()
+        return
+      }
+      time = Math.max(serveFrom, Math.min(serveTo, time))
+      const frame = Math.max(0, Math.min(data.frames.length - 1, time * data.fps))
+      const kp = blendFrames(data.frames, frame)
+      // The realistic body where one is built for this moment, the simple figure everywhere else.
+      const meshShown = !!kp && !!ownMesh?.setFrame(frame)
+      figure.group.visible = !!kp && !meshShown
       if (kp) {
-        figure.update(kp.map(toScene), kp.map((k) => k[3]))
+        if (!meshShown) figure.update(kp.map(toScene), kp.map((k) => k[3]))
         // Keep the player centred: follow the hips across the court (not up and down, so jumps stay visible).
         const hips = toScene(kp[23]).add(toScene(kp[24])).multiplyScalar(0.5)
         follow.set(hips.x, 0, hips.z)
+      }
+      if (refFigure && reference && compare && align) {
+        const refTime = motion ? motion(time) : alignTime(time, compare.ownPhases, compare.refPhases)
+        const refFrame = Math.max(0, Math.min(reference.frames.length - 1, refTime * reference.fps))
+        const refTimes = compare.refPhases.map((p) => p.time)
+        const inRefServe = !refTimes.length
+          || (refTime >= Math.min(...refTimes) - 0.5 / reference.fps && refTime <= Math.max(...refTimes) + 0.5 / reference.fps)
+        // A pro clip can end before its serve does (a camera cut after contact): say so rather than freeze.
+        const ended = refTimes.length > 0 && refTime > Math.max(...refTimes) + 0.5 / reference.fps
+        if (ended !== wasEnded) {
+          wasEnded = ended
+          setRefEnded(ended)
+        }
+        const rk = inRefServe ? blendFrames(reference.frames, refFrame) : null
+        refFigure.group.visible = !!rk
+        refMesh?.hide()
+        if (rk) {
+          const side = layoutRef.current === 'side' ? 1.1 : 0
+          const pts = refPoints(rk).map((p) =>
+            p.sub(align!.from).applyAxisAngle(UP, align!.turn).add(align!.to).add(new THREE.Vector3(0, align!.lift, 0)),
+          )
+          // Keep the reference's hips on yours (or beside them) across the court in every frame, so the
+          // comparison is of body positions; a pro clip is often filmed with a moving camera, which would make
+          // them drift. Not up and down: each player stands on the floor, so each jump shows at its own height.
+          const shift = kp
+            ? hipCentre(kp.map(toScene)).sub(hipCentre(pts)).add(new THREE.Vector3(side, 0, 0))
+            : new THREE.Vector3()
+          shift.y = align.from.y - align.to.y
+          pts.forEach((q) => q.add(shift))
+          // The same placement as one matrix for the body mesh: mirror, then turn about the start position,
+          // then move onto the player.
+          const offset = align.to.clone().add(new THREE.Vector3(0, align.lift, 0)).add(shift)
+          refMatrix
+            .makeTranslation(offset.x, offset.y, offset.z)
+            .multiply(new THREE.Matrix4().makeRotationY(align.turn))
+            .multiply(new THREE.Matrix4().makeTranslation(-align.from.x, -align.from.y, -align.from.z))
+            .multiply(new THREE.Matrix4().makeScale(compare.mirror ? -1 : 1, 1, 1))
+          const refMeshShown = !!refMesh?.setFrame(refFrame, refMatrix)
+          refFigure.group.visible = !refMeshShown
+          if (!refMeshShown) refFigure.update(pts, rk.map(() => 1))
+          if (side) follow.x += side / 2
+        }
       }
     }
     const follow = new THREE.Vector3()
@@ -113,9 +372,21 @@ export function Pose3DView({ url, video, highlight = [] }: {
     viewRef.current = setView
     setView('camera')
 
-    const frameAt = (t: number) => {
-      const i = Math.round(t * data.fps)
-      return Math.max(0, Math.min(data.frames.length - 1, i))
+    // A smooth clock. While a video plays (slowly especially), its currentTime only moves when a new video
+    // frame is shown, so between those moments the time is carried forward at the playback rate.
+    let clockMedia = -1
+    let clockWall = 0
+    const smoothTime = () => {
+      const v = video.current
+      if (!v) return 0
+      const now = performance.now()
+      if (v.currentTime !== clockMedia) {
+        clockMedia = v.currentTime
+        clockWall = now
+      }
+      if (v.paused || v.seeking) return v.currentTime
+      const ahead = ((now - clockWall) / 1000) * v.playbackRate
+      return clockMedia + Math.min(ahead, 1.5 / data.fps)
     }
     const resize = () => {
       const { clientWidth: w, clientHeight: h } = mount
@@ -135,17 +406,21 @@ export function Pose3DView({ url, video, highlight = [] }: {
 
     let raf = 0
     const loop = () => {
-      const frame = frameAt(video.current?.currentTime ?? 0)
-      if (frame !== shown) {
-        pose(frame)
-        shown = frame
+      const time = smoothTime()
+      if (time !== shown || layoutRef.current !== shownLayout) {
+        pose(time)
+        shown = time
+        shownLayout = layoutRef.current
       }
       // Ease the view toward the player so it does not jerk with every step.
       const step = follow.clone().sub(controls.target).multiplyScalar(0.12)
       controls.target.add(step)
       camera.position.add(step)
       controls.update()
+      renderer.clear()
       renderer.render(scene, camera)
+      renderer.clearDepth()
+      renderer.render(playerScene, camera)
       raf = requestAnimationFrame(loop)
     }
     loop()
@@ -156,10 +431,13 @@ export function Pose3DView({ url, video, highlight = [] }: {
       controls.dispose()
       renderer.dispose()
       figure.dispose()
-      for (const m of [bodyMaterial, armMaterial, unsureMaterial]) m.dispose()
+      refFigure?.dispose()
+      ownMesh?.dispose()
+      refMesh?.dispose()
+      for (const m of [playerMaterial, refMaterial, depthMaterial]) m.dispose()
       mount.removeChild(renderer.domElement)
     }
-  }, [data, video, highlight])
+  }, [data, video, reference, compare, meshes, phaseTimes])
 
   return (
     <div className="absolute inset-0">
@@ -171,7 +449,7 @@ export function Pose3DView({ url, video, highlight = [] }: {
       )}
       {data && (
         <>
-          <div className="absolute right-3 top-3 flex gap-1 rounded-md bg-black/50 p-1 backdrop-blur">
+          <div className="absolute bottom-7 right-3 flex gap-1 rounded-md bg-black/50 p-1 backdrop-blur">
             {(Object.keys(VIEWS) as View[]).map((v) => (
               <button
                 key={v}
@@ -182,6 +460,24 @@ export function Pose3DView({ url, video, highlight = [] }: {
               </button>
             ))}
           </div>
+          {compare && (
+            <div className="pointer-events-none absolute left-3 top-11 space-y-1 rounded-md bg-black/50 px-2.5 py-1.5 text-xs text-white backdrop-blur">
+              <div className="flex items-center gap-2"><span className="size-2.5 rounded-full" style={{ background: PLAYER }} />You</div>
+              <div className="flex items-center gap-2">
+                <span className="size-2.5 rounded-full" style={{ background: GOLD, boxShadow: `0 0 6px ${GOLD}` }} />
+                {reference ? compare.name : refError ?? 'Loading…'}
+                {reference && refEnded && <span className="text-white/50">(clip ends here)</span>}
+                {compare.mirror && <span className="text-white/60">(mirrored)</span>}
+              </div>
+            </div>
+          )}
+          {outside && phases.length > 0 && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
+              <p className="max-w-xs rounded-lg bg-black/60 px-4 py-3 text-center text-sm text-white/80 backdrop-blur">
+                The 3D view covers the serve itself, from the starting position to recovery. Move into the serve to see it.
+              </p>
+            </div>
+          )}
           <p className="pointer-events-none absolute bottom-2 left-3 right-3 text-[11px] text-muted">
             Drag to rotate, scroll to zoom. 3D estimated from one camera: depth is approximate.
           </p>

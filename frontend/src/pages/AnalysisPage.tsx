@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, STAGE_LABELS, type Analysis, type Metric, type PoseData } from '../api'
-import { ComingSoon, MetricsPanel, MotionChart, PhaseStrip, QualityPanel } from '../components/AnalysisPanels'
+import { MetricsPanel, MotionChart, PhaseStrip, QualityPanel } from '../components/AnalysisPanels'
 import { Badge, Card, ConfidenceBadge, ProgressBar } from '../components/ui'
 import { buttonPrimary, buttonSecondary, formatTime } from '../format'
 import { VideoPlayer, type PlayerHandle } from '../components/VideoPlayer'
+import { ComparePanel, ReferenceControl } from '../components/ComparePanel'
+import { useComparison } from '../useComparison'
+import { useBody } from '../useBody'
+import { BodyPanel } from '../components/BodyPanel'
 
 // Landmark indices of each arm, for highlighting the hitting arm in the overlay.
 const ARM = { right: [12, 14, 16], left: [11, 13, 15] }
@@ -72,7 +76,7 @@ function AnalysisView({ id }: { id: string }) {
 }
 
 function Processing({ analysis }: { analysis: Analysis }) {
-  const stages = ['preparing', 'tracking', 'analyzing', 'rendering']
+  const stages = ['preparing', 'tracking', 'analyzing', 'rendering', 'body']
   const current = stages.indexOf(analysis.stage)
   return (
     <div className="mx-auto max-w-xl py-16">
@@ -112,6 +116,8 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
   const [selection, setSelection] = useState<[number | null, number | null]>(analysis.segment ?? [null, null])
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const focus = serve?.metrics.find((m) => m.key === focusKey) ?? null
+  const comparison = useComparison(analysis, serve)
+  const body = useBody(analysis.id, serve, comparison.reference?.id ?? null, comparison.refServe)
   const showMetric = (metric: Metric) => {
     setFocusKey(metric.key)
     const g = metric.geometry
@@ -133,6 +139,7 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <ReferenceControl analysis={analysis} onChange={comparison.reload} />
           {result.serves.length > 1 &&
             result.serves.map((s, i) => (
               <button
@@ -172,6 +179,9 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
             highlight={highlight}
             onTimeChange={setTime}
             pose3dUrl={api.pose3dUrl(analysis.id)}
+            compare={comparison.spec}
+            compareRequest={comparison.picked}
+            bodies={body.sources}
           />
           {serve && <PhaseStrip phases={serve.phases} current={time} onSeek={seek} />}
         </div>
@@ -221,9 +231,8 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
       )}
 
       {/* AI coaching feedback (components/FeedbackPanel.tsx) is built but switched off for now. */}
-      <ComingSoon title="Professional comparison" phase="Phase 5">
-        Side-by-side playback against a professional reference serve, aligned phase by phase.
-      </ComingSoon>
+      {serve && <BodyPanel serve={serve} body={body} refName={comparison.spec ? comparison.reference?.name ?? null : null} />}
+      {serve && <ComparePanel analysis={analysis} serve={serve} comparison={comparison} />}
     </div>
   )
 }

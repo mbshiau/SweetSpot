@@ -33,6 +33,7 @@ class AnalysisSummary(BaseModel):
     serve_count: int | None = None
     suitability: str | None = None
     confidence: str | None = None
+    reference_name: str | None = None
 
 
 class AnalysisOut(AnalysisSummary):
@@ -62,3 +63,26 @@ class FeedbackOut(BaseModel):
     error: str | None
     created_at: datetime
     content: dict[str, Any] | None
+
+
+class ReferenceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class ReferenceOut(BaseModel):
+    id: str
+    """Built-in pros have an id starting with "pro-" and no analysis_id; your own references use the analysis id."""
+    analysis_id: str | None
+    builtin: bool
+    source: str | None = None
+    name: str
+    serve_count: int
+    camera_view: str | None
+    handedness: str | None
+    created_at: datetime | None
+    default_serve: int | None = None
+    """For a pro with several serves, the one to compare with first (numbered from 1)."""
+
+
+class ReferenceDetail(ReferenceOut):
+    result: dict

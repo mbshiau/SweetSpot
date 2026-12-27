@@ -123,3 +123,48 @@ def test_feedback_endpoints():
         assert client.post(f"/api/analyses/{analysis_id}/feedback").status_code == 202
         assert client.delete(f"/api/analyses/{analysis_id}").status_code == 204
         assert client.get(f"/api/analyses/{analysis_id}/feedback").status_code == 404
+
+
+def test_reference_endpoints():
+    with TestClient(app) as client:
+        with SessionLocal() as session:
+            video = Video(original_filename="pro.mp4", duration_s=10, fps=30, width=1280, height=720, size_bytes=1)
+            analysis = Analysis(video=video, status="completed", stage="completed", progress=1.0,
+                                result=make_result("side"))
+            session.add_all([video, analysis])
+            session.commit()
+            analysis_id = analysis.id
+
+        assert client.put(f"/api/analyses/{analysis_id}/reference", json={"name": ""}).status_code == 422
+        body = client.put(f"/api/analyses/{analysis_id}/reference", json={"name": " Pro A "}).json()
+        assert body["name"] == "Pro A" and body["serve_count"] == 4 and body["camera_view"] == "side"
+        client.put(f"/api/analyses/{analysis_id}/reference", json={"name": "Pro B"})
+        refs = client.get("/api/references").json()
+        assert [r["name"] for r in refs if r["analysis_id"] == analysis_id] == ["Pro B"]
+        assert client.get(f"/api/analyses/{analysis_id}").json()["reference_name"] == "Pro B"
+        assert client.delete(f"/api/analyses/{analysis_id}/reference").status_code == 204
+        assert all(r["analysis_id"] != analysis_id for r in client.get("/api/references").json())
+
+
+def test_builtin_pros(tmp_path, monkeypatch):
+    import json
+
+    from app import pro_library
+
+    folder = tmp_path / "test-pro"
+    folder.mkdir()
+    (folder / "pose3d.json").write_text(json.dumps({"fps": 30, "frames": [], "floor_y": 0.9}))
+    result = make_result("rear")
+    (folder / "reference.json").write_text(json.dumps({
+        "name": "Test Pro", "source": "test", "fps": 30, "handedness": "right", "camera_view": "rear",
+        "result": {"serves": result["serves"], "handedness": result["handedness"], "quality": result["quality"]},
+    }))
+    monkeypatch.setattr(pro_library, "PROS_DIR", tmp_path)
+
+    with TestClient(app) as client:
+        pros = [r for r in client.get("/api/references").json() if r["builtin"]]
+        assert [(p["id"], p["name"], p["serve_count"]) for p in pros] == [("pro-test-pro", "Test Pro", 4)]
+        detail = client.get("/api/references/pro-test-pro").json()
+        assert len(detail["result"]["serves"]) == 4 and detail["analysis_id"] is None
+        assert client.get("/api/references/pro-test-pro/pose3d").json()["floor_y"] == 0.9
+        assert client.get("/api/references/pro-nobody").status_code == 404

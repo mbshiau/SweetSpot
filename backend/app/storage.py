@@ -50,6 +50,11 @@ def pose3d_path(analysis_id: str) -> Path:
     return analysis_dir(analysis_id) / "pose3d.json"
 
 
+def body_dir(analysis_id: str) -> Path:
+    """Realistic bodies built for this analysis's serves (see app/body/service.py)."""
+    return analysis_dir(analysis_id) / "body"
+
+
 def overlay_path(analysis_id: str) -> Path:
     return analysis_dir(analysis_id) / "overlay.mp4"
 

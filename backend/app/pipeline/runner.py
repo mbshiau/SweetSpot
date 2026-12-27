@@ -4,6 +4,7 @@ Video → normalization → pose estimation → smoothing → recording quality 
 """
 
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,9 +14,11 @@ import numpy as np
 from app.pipeline import overlay, quality, serve, video
 from app.pipeline.pose import LM, NUM_LANDMARKS, PoseEstimator, PoseSequence, smooth
 
+log = logging.getLogger(__name__)
+
 ProgressCallback = Callable[[str, float], None]
 
-PIPELINE_VERSION = "0.4.0"
+PIPELINE_VERSION = "0.5.0"
 
 
 @dataclass
@@ -86,6 +89,7 @@ def run(inputs: PipelineInputs, estimator: PoseEstimator, progress: ProgressCall
     _write_pose(seq, inputs.pose_out)
     _write_pose3d(seq, inputs.pose_out.with_name("pose3d.json"))
     _render_overlay(inputs.normalized, inputs.overlay_out, seq, analysis, info, progress)
+    _build_bodies(inputs.pose_out.with_name("pose3d.json"), analysis["serves"], progress)
 
     progress("saving", 0.99)
     return {
@@ -124,6 +128,23 @@ def _write_pose(seq: PoseSequence, path: Path) -> None:
         "frames": frames,
     }
     path.write_text(json.dumps(payload, separators=(",", ":")))
+
+
+def _build_bodies(pose3d: Path, serves: list[dict], progress: ProgressCallback) -> None:
+    """Build the realistic body for every serve (a few seconds each) when the body model is installed.
+
+    A failure here never fails the analysis: the 3D view falls back to the simple figure.
+    """
+    from app.body import service as body
+
+    if not serves or not body.available():
+        return
+    for i, serve in enumerate(serves):
+        progress("body", 0.93 + 0.06 * i / len(serves))
+        try:
+            body.build(pose3d, serve, pose3d.parent / "body")
+        except Exception:  # noqa: BLE001
+            log.exception("Could not build the body for serve %d", serve["number"])
 
 
 def _write_pose3d(seq: PoseSequence, path: Path) -> None:
@@ -225,7 +246,7 @@ def _render_overlay(src: Path, dst: Path, seq: PoseSequence, analysis: dict, inf
                 writer = video.VideoWriter(dst, w, h, info.fps)
             writer.write(overlay.draw(frame, seq, index, labels.get(index)))
             if index % 20 == 0:
-                progress("rendering", 0.85 + 0.13 * min(1.0, index / total))
+                progress("rendering", 0.85 + 0.08 * min(1.0, index / total))
     finally:
         if writer is not None:
             writer.close()

@@ -2,17 +2,18 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import storage, worker
+from app import pro_library, storage, worker
+from app.body import service as body
 from app.config import get_settings
 from app.db import get_session
 from app.coaching import service as coaching
-from app.models import Analysis, Feedback, Video
+from app.models import Analysis, Feedback, Reference, Video
 from app.pipeline.video import VideoError, probe
-from app.schemas import AnalysisOut, FeedbackOut, AnalysisSummary, ReanalyzeRequest, VideoOut
+from app.schemas import AnalysisOut, FeedbackOut, ReferenceDetail, ReferenceIn, ReferenceOut, AnalysisSummary, ReanalyzeRequest, VideoOut
 
 router = APIRouter(prefix="/api")
 
@@ -150,6 +151,161 @@ def get_pose(analysis_id: str, session: Session = Depends(get_session)) -> FileR
     return FileResponse(path, media_type="application/json")
 
 
+@router.get("/body")
+def body_available() -> dict:
+    """Whether the realistic body can be built (the SMPL model file is installed)."""
+    return {"available": body.available()}
+
+
+@router.get("/body/faces")
+def body_faces() -> Response:
+    if not body.available():
+        raise HTTPException(404, "The SMPL body model is not installed.")
+    # Not cached by the browser: the triangles change if a different body model is installed.
+    return Response(body.faces(), media_type="application/octet-stream", headers={"Cache-Control": "no-cache"})
+
+
+def _serve(analysis: Analysis, number: int) -> dict:
+    serves = (analysis.result or {}).get("serves") or []
+    serve = next((s for s in serves if s["number"] == number), None)
+    if serve is None:
+        raise HTTPException(404, f"Serve {number} not found.")
+    return serve
+
+
+@router.get("/analyses/{analysis_id}/serves/{number}/body")
+def get_body(analysis_id: str, number: int, session: Session = Depends(get_session)) -> dict:
+    analysis = _get(session, analysis_id)
+    _serve(analysis, number)
+    return body.status(f"{analysis.id}:{number}", storage.body_dir(analysis.id), number)
+
+
+@router.post("/analyses/{analysis_id}/serves/{number}/body", status_code=202)
+def build_body(analysis_id: str, number: int, session: Session = Depends(get_session)) -> dict:
+    """Fit the realistic body to one serve. It runs in the background; poll the GET for progress."""
+    analysis = _get(session, analysis_id)
+    serve = _serve(analysis, number)
+    if not body.available():
+        raise HTTPException(409, "The SMPL body model is not installed. See backend/app/body/__init__.py.")
+    pose3d = storage.pose3d_path(analysis.id)
+    if not pose3d.exists():
+        raise HTTPException(409, "This analysis has no 3D pose. Analyse the video again first.")
+    return body.start(f"{analysis.id}:{number}", pose3d, serve, storage.body_dir(analysis.id))
+
+
+@router.get("/analyses/{analysis_id}/serves/{number}/body.bin")
+def get_body_data(analysis_id: str, number: int, session: Session = Depends(get_session)) -> FileResponse:
+    analysis = _get(session, analysis_id)
+    return _body_file(storage.body_dir(analysis.id), number)
+
+
+@router.get("/references/{ref_id}/serves/{number}/body")
+def get_reference_body(ref_id: str, number: int, session: Session = Depends(get_session)) -> dict:
+    info = body.meta(_reference_body_dir(ref_id, session), number)
+    return {"status": "ready", "meta": info} if info else {"status": "missing"}
+
+
+@router.get("/references/{ref_id}/serves/{number}/body.bin")
+def get_reference_body_data(ref_id: str, number: int, session: Session = Depends(get_session)) -> FileResponse:
+    return _body_file(_reference_body_dir(ref_id, session), number)
+
+
+def _reference_body_dir(ref_id: str, session: Session) -> Path:
+    folder = pro_library.folder(ref_id)
+    if folder is not None:
+        return folder / "body"
+    if session.get(Reference, ref_id) is None:
+        raise HTTPException(404, "Reference not found.")
+    return storage.body_dir(ref_id)
+
+
+def _body_file(folder: Path, number: int) -> FileResponse:
+    if body.meta(folder, number) is None:
+        raise HTTPException(404, "No body has been built for this serve.")
+    return FileResponse(body.files(folder, number)[1], media_type="application/octet-stream")
+
+
+@router.get("/references", response_model=list[ReferenceOut])
+def list_references(session: Session = Depends(get_session)) -> list[ReferenceOut]:
+    """The pros that ship with the app, then the serves you marked as references yourself."""
+    rows = session.scalars(select(Reference).order_by(Reference.name)).all()
+    return [_builtin(p) for p in pro_library.all_pros()] + [_reference(r) for r in rows]
+
+
+@router.get("/references/{ref_id}", response_model=ReferenceDetail)
+def get_reference(ref_id: str, session: Session = Depends(get_session)) -> ReferenceDetail:
+    pro = pro_library.get(ref_id)
+    if pro is not None:
+        return ReferenceDetail(**_builtin(pro).model_dump(), result=pro["result"])
+    ref = session.get(Reference, ref_id)
+    if ref is None:
+        raise HTTPException(404, "Reference not found.")
+    return ReferenceDetail(**_reference(ref).model_dump(), result=ref.analysis.result or {})
+
+
+@router.get("/references/{ref_id}/pose3d")
+def get_reference_pose3d(ref_id: str, session: Session = Depends(get_session)) -> FileResponse:
+    path = pro_library.pose3d_path(ref_id)
+    if path is None:
+        if session.get(Reference, ref_id) is None:
+            raise HTTPException(404, "Reference not found.")
+        path = storage.pose3d_path(ref_id)
+        if not path.exists():
+            raise HTTPException(404, "3D pose data is not available for this reference. Analyse the video again to create it.")
+    return FileResponse(path, media_type="application/json")
+
+
+def _builtin(pro: dict) -> ReferenceOut:
+    return ReferenceOut(
+        id=pro["id"],
+        analysis_id=None,
+        builtin=True,
+        source=pro.get("source"),
+        name=pro["name"],
+        serve_count=len(pro["result"]["serves"]),
+        camera_view=pro.get("camera_view"),
+        handedness=pro.get("handedness"),
+        created_at=None,
+        default_serve=pro.get("default_serve"),
+    )
+
+
+@router.put("/analyses/{analysis_id}/reference", response_model=ReferenceOut)
+def set_reference(analysis_id: str, body: ReferenceIn, session: Session = Depends(get_session)) -> ReferenceOut:
+    """Mark an analysis as a reference serve (or rename it)."""
+    analysis = _get(session, analysis_id)
+    if analysis.status != "completed" or not (analysis.result or {}).get("serves"):
+        raise HTTPException(409, "Only a completed analysis with at least one detected serve can be a reference.")
+    if analysis.reference is None:
+        analysis.reference = Reference(analysis_id=analysis.id, name=body.name.strip())
+    else:
+        analysis.reference.name = body.name.strip()
+    session.commit()
+    return _reference(analysis.reference)
+
+
+@router.delete("/analyses/{analysis_id}/reference", status_code=204)
+def remove_reference(analysis_id: str, session: Session = Depends(get_session)) -> None:
+    analysis = _get(session, analysis_id)
+    if analysis.reference is not None:
+        session.delete(analysis.reference)
+        session.commit()
+
+
+def _reference(ref: Reference) -> ReferenceOut:
+    result = ref.analysis.result or {}
+    return ReferenceOut(
+        id=ref.analysis_id,
+        analysis_id=ref.analysis_id,
+        builtin=False,
+        name=ref.name,
+        serve_count=len(result.get("serves") or []),
+        camera_view=((result.get("quality") or {}).get("camera_view") or {}).get("label"),
+        handedness=(result.get("handedness") or {}).get("side"),
+        created_at=ref.created_at,
+    )
+
+
 @router.get("/analyses/{analysis_id}/pose3d")
 def get_pose3d(analysis_id: str, session: Session = Depends(get_session)) -> FileResponse:
     analysis = _get(session, analysis_id)
@@ -207,6 +363,7 @@ def _summary(analysis: Analysis) -> AnalysisSummary:
         serve_count=None if serves is None else len(serves),
         suitability=((result.get("quality") or {}).get("suitability") or {}).get("level"),
         confidence=(serves[0]["confidence"]["level"] if serves else None),
+        reference_name=analysis.reference.name if analysis.reference else None,
     )
 
 

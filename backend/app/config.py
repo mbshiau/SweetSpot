@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     # MediaPipe's heavy model: about 3x slower than "full" but far more reliable when the arm is folded behind the
     # head at the racket drop (fewer left/right swaps and misplaced elbows).
     pose_model_path: Path = BACKEND_DIR / "models" / "pose_landmarker_heavy.task"
+    # The SMPL body model for the realistic 3D body (download it yourself: see app/body/__init__.py). When unset,
+    # models/smpl/SMPL_MALE.pkl is used if present, else models/smpl/SMPL_NEUTRAL.pkl.
+    smpl_model_path: Path | None = None
 
     max_upload_mb: int = 500
     max_duration_s: float = 120.0

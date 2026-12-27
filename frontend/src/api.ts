@@ -108,7 +108,47 @@ export type AnalysisSummary = {
   serve_count: number | null
   suitability: string | null
   confidence: Level | null
+  /** Set when this analysis is a reference serve (such as a professional) to compare against. */
+  reference_name: string | null
 }
+
+export type Reference = {
+  /** Built-in pros: "pro-…". Your own references: the analysis id. */
+  id: string
+  analysis_id: string | null
+  /** Ships with the app (rather than marked by you). */
+  builtin: boolean
+  source: string | null
+  name: string
+  serve_count: number
+  camera_view: string | null
+  handedness: 'left' | 'right' | null
+  created_at: string | null
+  /** For a pro with several serves, the one to compare with first (numbered from 1). */
+  default_serve?: number | null
+}
+
+/** Timing of a realistic body built for one serve. */
+export type BodyMeta = {
+  serve: number
+  /** Pose-data frame of the first stored body frame; bodies store every `step`-th frame. */
+  first_frame: number
+  step: number
+  fps: number
+  n_frames: number
+  n_vertices: number
+  /** Median distance between the body's joints and the tracked joints. */
+  error_cm: number
+}
+
+export type BodyStatus = {
+  status: 'missing' | 'queued' | 'running' | 'ready' | 'failed'
+  progress?: number
+  error?: string
+  meta?: BodyMeta
+}
+
+export type ReferenceDetail = Reference & { result: Pick<AnalysisResult, 'serves' | 'handedness' | 'quality'> }
 
 export type Analysis = AnalysisSummary & { result: AnalysisResult | null }
 
@@ -187,6 +227,23 @@ export const api = {
   /** Resolves to null when no feedback has been generated yet. */
   getFeedback: (id: string) => request<Feedback | null>(`/api/analyses/${id}/feedback`, undefined, { notFound: null }),
   generateFeedback: (id: string) => request<Feedback>(`/api/analyses/${id}/feedback`, { method: 'POST' }),
+  bodyAvailable: () => request<{ available: boolean }>('/api/body'),
+  getBody: (id: string, serve: number) => request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`),
+  buildBody: (id: string, serve: number) =>
+    request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`, { method: 'POST' }),
+  bodyDataUrl: (id: string, serve: number) => `/api/analyses/${id}/serves/${serve}/body.bin`,
+  getReferenceBody: (id: string, serve: number) => request<BodyStatus>(`/api/references/${id}/serves/${serve}/body`),
+  referenceBodyDataUrl: (id: string, serve: number) => `/api/references/${id}/serves/${serve}/body.bin`,
+  listReferences: () => request<Reference[]>('/api/references'),
+  getReference: (id: string) => request<ReferenceDetail>(`/api/references/${id}`),
+  referencePose3dUrl: (id: string) => `/api/references/${id}/pose3d`,
+  setReference: (id: string, name: string) =>
+    request<Reference>(`/api/analyses/${id}/reference`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  removeReference: (id: string) => request<void>(`/api/analyses/${id}/reference`, { method: 'DELETE' }),
   pose3dUrl: (id: string) => `/api/analyses/${id}/pose3d`,
   videoUrl: (id: string) => `/api/analyses/${id}/video`,
   overlayUrl: (id: string) => `/api/analyses/${id}/overlay`,
@@ -222,6 +279,7 @@ export const STAGE_LABELS: Record<string, string> = {
   tracking: 'Tracking your body',
   analyzing: 'Analysing the serve',
   rendering: 'Rendering skeleton overlay',
+  body: 'Building your 3D body',
   saving: 'Saving results',
   completed: 'Done',
   failed: 'Failed',

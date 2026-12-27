@@ -60,6 +60,9 @@ class Analysis(Base):
     feedback: Mapped["Feedback | None"] = relationship(
         back_populates="analysis", cascade="all, delete-orphan", uselist=False
     )
+    reference: Mapped["Reference | None"] = relationship(
+        back_populates="analysis", cascade="all, delete-orphan", uselist=False
+    )
 
 
 class Feedback(Base):
@@ -75,3 +78,15 @@ class Feedback(Base):
     content: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
     analysis: Mapped[Analysis] = relationship(back_populates="feedback")
+
+
+class Reference(Base):
+    """An analysis the player marked as a reference serve to compare against (for example a professional)."""
+
+    __tablename__ = "references"
+
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("analyses.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    analysis: Mapped[Analysis] = relationship(back_populates="reference")

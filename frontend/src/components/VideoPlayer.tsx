@@ -1,13 +1,21 @@
-import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { Metric, Phase, PoseData } from '../api'
 import { drawPose, frameAt } from '../pose'
 import { formatTime } from '../format'
 import { drawMeasurement, formatMetric, metricFrames } from '../measurement'
+import type { CompareSpec } from './Pose3DView'
+import type { BodySource } from '../body'
 
 // three.js is large, so the 3D view loads only when it is first opened.
 const Pose3DView = lazy(() => import('./Pose3DView').then((m) => ({ default: m.Pose3DView })))
 
-type Mode = 'video' | 'split' | '3d'
+type Mode = 'video' | '3d' | 'overlay'
+
+const MODES: { mode: Mode; label: string; icon: ReactNode }[] = [
+  { mode: 'video', label: 'Video', icon: <path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.8-.4L16 11M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z" /> },
+  { mode: '3d', label: 'Full 3D', icon: <path d="M21 8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7ZM3.3 7 12 12l8.7-5M12 22V12" /> },
+  { mode: 'overlay', label: 'Overlay', icon: <path d="M12.8 2.2a2 2 0 0 0-1.6 0L2.6 6.1a1 1 0 0 0 0 1.8l8.6 3.9a2 2 0 0 0 1.6 0l8.6-3.9a1 1 0 0 0 0-1.8ZM2 12l9.2 4.2a2 2 0 0 0 1.6 0L22 12M2 17l9.2 4.2a2 2 0 0 0 1.6 0L22 17" /> },
+]
 
 export type PlayerHandle = {
   seek: (time: number) => void
@@ -30,6 +38,11 @@ type Props = {
   onTimeChange?: (time: number) => void
   /** 3D pose data for the 3D view; the view is offered when given. */
   pose3dUrl?: string
+  /** A reference serve to show next to the player in the 3D view. */
+  compare?: CompareSpec | null
+  /** Changes when the user picks a reference: opens the 3D view next to the video. */
+  compareRequest?: number
+  bodies?: { own: BodySource | null; ref: BodySource | null }
   ref?: Ref<PlayerHandle>
 }
 
@@ -40,7 +53,7 @@ type VideoWithFrameCallback = HTMLVideoElement & {
   cancelVideoFrameCallback?: (handle: number) => void
 }
 
-export function VideoPlayer({ src, pose, phases, window: serveWindow, selection, focus = null, onClearFocus, highlight = [], onTimeChange, pose3dUrl, ref }: Props) {
+export function VideoPlayer({ src, pose, phases, window: serveWindow, selection, focus = null, onClearFocus, highlight = [], onTimeChange, pose3dUrl, compare = null, compareRequest = 0, bodies, ref }: Props) {
   const videoRef = useRef<VideoWithFrameCallback>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -52,6 +65,12 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
   // Whether the current frame is one the focused metric was measured on (drawn on the canvas when it is).
   const [onMeasuredFrame, setOnMeasuredFrame] = useState(false)
   const [mode, setMode] = useState<Mode>('video')
+  // Picking a comparison opens the 3D view next to the video.
+  const [lastRequest, setLastRequest] = useState(compareRequest)
+  if (compareRequest !== lastRequest) {
+    setLastRequest(compareRequest)
+    if (mode === 'video') setMode('overlay')
+  }
 
   const fps = pose?.fps ?? 30
 
@@ -164,7 +183,7 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-black">
       <div ref={wrapRef} className="relative flex aspect-video max-h-[70vh] w-full bg-black">
-        <div className={`relative h-full ${mode === 'split' ? 'w-1/2' : 'w-full'}`}>
+        <div className="relative h-full w-full">
         <video
           ref={videoRef}
           src={src}
@@ -205,15 +224,33 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
         )}
         </div>
         {pose3dUrl && mode !== 'video' && (
-          <div className={mode === 'split' ? 'relative h-full w-1/2 border-l border-line' : 'absolute inset-0 z-10'}>
+          <div className="absolute inset-0 z-10">
             <Suspense fallback={<div className="p-6 text-sm text-muted">Loading 3D view…</div>}>
-              <Pose3DView url={pose3dUrl} video={videoRef} highlight={highlight} />
+              <Pose3DView url={pose3dUrl} video={videoRef} phases={phases} compare={compare} bodies={bodies} layout={mode === 'overlay' ? 'overlay' : 'side'} />
             </Suspense>
-            {mode === '3d' && showPhase && (
+            {showPhase && (
               <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/70 px-2.5 py-1 text-xs font-semibold text-accent backdrop-blur">
                 {currentPhase.label}
               </div>
             )}
+          </div>
+        )}
+        {pose3dUrl && (
+          <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 gap-1 rounded-2xl border border-white/10 bg-black/80 p-1 backdrop-blur">
+            {MODES.map(({ mode: m, label, icon }) => (
+              <button
+                key={m}
+                onClick={() => setMode(m)}
+                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  m === mode ? 'bg-white/90 text-neutral-900' : 'text-white/70 hover:text-white'
+                }`}
+              >
+                <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                  {icon}
+                </svg>
+                {label}
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -241,19 +278,6 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
           <span className="ml-1 font-mono text-xs text-muted">
             {formatTime(time)} / {formatTime(duration)}
           </span>
-          {pose3dUrl && (
-            <div className="ml-2 flex rounded-md bg-fg/5 p-0.5 text-xs">
-              {(['video', 'split', '3d'] as Mode[]).map((m) => (
-                <button
-                  key={m}
-                  onClick={() => setMode(m)}
-                  className={`rounded px-2 py-1 font-medium ${m === mode ? 'bg-panel text-fg shadow-sm' : 'text-muted hover:text-fg'}`}
-                >
-                  {m === 'video' ? 'Video' : m === 'split' ? 'Split' : '3D'}
-                </button>
-              ))}
-            </div>
-          )}
           <div className="ml-auto flex items-center gap-1">
             {SPEEDS.map((s) => (
               <button

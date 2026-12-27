@@ -24,7 +24,7 @@ from app.pipeline.pose import LM, PoseSequence
 PHASES = [
     ("start", "Starting position", "Your stance before the toss begins."),
     ("toss", "Ball toss", "The tossing arm starts lifting the ball."),
-    ("trophy", "Trophy position", "Tossing arm at its highest, hitting arm loaded behind you."),
+    ("trophy", "Trophy position", "The bottom of your load: tossing arm up, knees bent, hitting arm loaded behind you."),
     ("racket_drop", "Racket drop", "The racket hand drops behind your back before swinging up."),
     ("acceleration", "Acceleration", "The hitting arm swings up toward the ball at peak upward speed."),
     ("contact", "Contact", "The racket meets the ball, just after the hitting hand reaches its highest point."),
@@ -203,6 +203,10 @@ def _clock(seconds: float, precise: bool = False) -> str:
     return f"{minutes}:{rest:05.2f}" if precise else f"{minutes}:{int(rest):02d}"
 
 
+# How close (in torso lengths) to their lowest the hips must be for the trophy position.
+TROPHY_HIP_TOLERANCE = 0.05
+
+
 def _analyze_one(seq, px, scale, view, hit: Side, toss: Side, wrist_speed, peak: int, number: int) -> dict:
     fps, n = seq.fps, seq.n
     f = lambda seconds: int(round(seconds * fps))  # noqa: E731
@@ -215,9 +219,10 @@ def _analyze_one(seq, px, scale, view, hit: Side, toss: Side, wrist_speed, peak:
     # The hitting wrist's highest point (smallest y) right around peak speed; contact follows just after it.
     wrist_peak = _argmin(y_hit, clip(peak - f(0.2)), clip(peak + f(0.1)) + 1, default=peak)
     contact = clip(wrist_peak + f(WRIST_PEAK_TO_CONTACT_S))
-    # Trophy: the tossing arm at full height before the swing.
-    trophy = _argmin(y_toss, clip(wrist_peak - f(2.0)), clip(wrist_peak - f(0.15)) + 1,
-                     default=clip(wrist_peak - f(0.6)))
+    # The tossing arm at full height before the swing (the trophy position is found from it, below).
+    toss_peak = _argmin(y_toss, clip(wrist_peak - f(2.0)), clip(wrist_peak - f(0.15)) + 1,
+                        default=clip(wrist_peak - f(0.6)))
+    trophy = toss_peak
     # Acceleration: fastest upward movement of the hitting wrist in the final upswing to its peak (the hand also
     # rises after the trophy position, more slowly, as the arm loads; that is not the swing).
     upward = -_gradient(y_hit) * fps / scale
@@ -233,23 +238,39 @@ def _analyze_one(seq, px, scale, view, hit: Side, toss: Side, wrist_speed, peak:
             racket_drop -= 1
     if acceleration in (racket_drop, wrist_peak) and wrist_peak - racket_drop >= 2:
         acceleration = (racket_drop + wrist_peak) // 2
+    # Trophy: the bottom of the load, the lowest the hips get while the tossing arm is still up, between the toss
+    # arm's peak and the racket drop. Players often reach full height with the tossing arm first and keep loading
+    # after it (a pinpoint server brings the back foot up and bends the knees), so the peak itself comes early.
+    # The hips' height above the lower foot, in torso lengths: unaffected by a camera that pans or zooms.
+    hips_y = (px[:, LM.LEFT_HIP, 1] + px[:, LM.RIGHT_HIP, 1]) / 2
+    feet_y = np.fmax(px[:, LM.LEFT_ANKLE, 1], px[:, LM.RIGHT_ANKLE, 1])
+    lift = _median3((feet_y - hips_y) / local_body_scale(seq, window_s=0.3))
+    arm_up = y_toss < px[:, toss.shoulder, 1]
+    window = [i for i in range(toss_peak, racket_drop) if arm_up[i] and np.isfinite(lift[i])]
+    if window:
+        lowest = min(lift[i] for i in window)
+        # The first moment the hips are within a little of their lowest: many players keep sinking slightly
+        # right up to the racket drop, and that last bit is not the position.
+        trophy = next(i for i in window if lift[i] <= lowest + TROPHY_HIP_TOLERANCE)
+    if trophy >= racket_drop:
+        trophy = max(toss_peak, racket_drop - 1)
 
     # Ball toss: the tossing hand usually dips with the racket hand first (the windup), then rises to the
     # trophy position. Walk back from the trophy to the bottom of that dip, then take the moment it starts rising.
     search_start = clip(wrist_peak - f(3.0))
     tolerance = 0.15 * scale
-    toss_low = trophy
-    for i in range(trophy - 1, search_start - 1, -1):
+    toss_low = toss_peak
+    for i in range(toss_peak - 1, search_start - 1, -1):
         if not np.isfinite(y_toss[i]):
             continue
         if y_toss[i] >= y_toss[toss_low]:
             toss_low = i
         elif y_toss[i] < y_toss[toss_low] - tolerance:
             break
-    rise = y_toss[toss_low] - y_toss[trophy]
+    rise = y_toss[toss_low] - y_toss[toss_peak]
     toss_start = toss_low
     if np.isfinite(rise) and rise > 0:
-        for i in range(toss_low, trophy + 1):
+        for i in range(toss_low, toss_peak + 1):
             if y_toss[toss_low] - y_toss[i] >= 0.15 * rise:
                 toss_start = i
                 break
