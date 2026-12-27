@@ -106,14 +106,29 @@ def add(analysis_id: str, name: str, source: str | None = None, angles: list[str
     if default_serve:
         meta["default_serve"] = default_serve
     if angles:
-        meta["angles"] = _combine_angles(analysis_id, angles, folder, meta["result"]["serves"])
+        meta["angles"] = _combine_angles(analysis_id, angles, folder, meta["result"]["serves"],
+                                         hand=meta["handedness"] or "right")
     (folder / "reference.json").write_text(json.dumps(meta, separators=(",", ":")))
     return folder
 
 
-def _combine_angles(analysis_id: str, angles: list[str], folder: Path, serves: list[dict]) -> int:
+def _move_contact(serve: dict, time: float, fps: float) -> None:
+    """Put a serve's contact at `time` (s), kept after its other phases (in place)."""
+    phases = serve["phases"]
+    contact = next((p for p in phases if p["key"] == "contact"), None)
+    if contact is None:
+        return
+    before = [p["frame"] for p in phases if p is not contact and p["frame"] < contact["frame"]]
+    frame = max(int(round(time * fps)), max(before, default=-1) + 1)
+    contact.update(frame=frame, time=round(frame / fps, 3))
+    serve["contact_time"] = contact["time"]
+
+
+def _combine_angles(analysis_id: str, angles: list[str], folder: Path, serves: list[dict],
+                    hand: str = "right") -> int:
     """Rebuild each serve's 3D pose from every angle, store it and fit the bodies again. Returns how many
-    camera angles were used (the target's own included), at most, over the serves."""
+    camera angles were used (the target's own included), at most, over the serves. Each serve's contact is
+    moved (in place) to where the rebuilt 3D has the hitting arm straight up."""
     import logging
 
     from app import storage
@@ -145,6 +160,7 @@ def _combine_angles(analysis_id: str, angles: list[str], folder: Path, serves: l
         data["frames"][lo:hi] = frames
         # The cameras together know which way is up, so the body fit need not guess it.
         data.setdefault("up", {})[str(sv["number"])] = up
+        _move_contact(sv, multiview.arm_straight_up(data["frames"], up, fps, sv["contact_time"], hand), fps)
         used = [r for r in report if r.get("used")]
         most = max(most, 1 + len(used))
         for aid, r in zip(angles, report):

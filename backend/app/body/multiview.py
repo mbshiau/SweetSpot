@@ -407,3 +407,32 @@ def combine(target: dict, others: list[dict], lo: int, hi: int) -> tuple[list, l
               for i in range(n)]
     up = fits[0]["rot"] @ np.array([0.0, -1.0, 0.0])
     return frames[: hi - lo], report, [round(float(u), 5) for u in up]
+
+
+# How far from the detected contact (s) the moment of contact may move, and the joints of each hitting arm.
+CONTACT_SEARCH_S = 0.15
+HITTING_ARM = {"right": (12, 16), "left": (11, 15)}  # (shoulder, wrist)
+
+
+def arm_straight_up(frames: list, up: list[float], fps: float, contact_s: float, hand: str = "right") -> float:
+    """When the hitting arm points closest to straight up, near `contact_s`: the moment of contact.
+
+    The contact found from the 2D tracking (the hitting wrist's highest point in the picture, plus a little)
+    comes late on a fast serve: the tracked wrist lags the blurred hand, and a camera from behind sees the hand
+    keep rising in the picture as the arm swings away from it. With several cameras the true vertical is known,
+    so the arm itself says when it is straight up. `frames` are pose3d frames, `up` which way is up in their axes.
+    """
+    shoulder, wrist = HITTING_ARM.get(hand, HITTING_ARM["right"])
+    up_v = np.asarray(up, dtype=float)
+    lo = max(0, int(round((contact_s - CONTACT_SEARCH_S) * fps)))
+    hi = min(len(frames), int(round((contact_s + CONTACT_SEARCH_S) * fps)) + 1)
+    best, best_cos = None, -2.0
+    for i in range(lo, hi):
+        if not frames[i]:
+            continue
+        p = np.asarray(frames[i], dtype=float)[:, :3]
+        arm = p[wrist] - p[shoulder]
+        cos = float(arm @ up_v / (np.linalg.norm(arm) + 1e-9))
+        if cos > best_cos:
+            best, best_cos = i, cos
+    return contact_s if best is None else best / fps

@@ -20,7 +20,7 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="body")
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
 # Raise when the fitting changes, so bodies built earlier are rebuilt (they then count as missing).
-FIT_VERSION = 16
+FIT_VERSION = 18
 # Seconds of motion kept before the starting position and after the recovery.
 MARGIN_S = 0.25
 
@@ -231,10 +231,31 @@ def image_targets(pose2d: dict, pose3d: dict, window_s: float = 0.25) -> np.ndar
     return out
 
 
+def start_pose(path: Path, times: np.ndarray) -> np.ndarray | None:
+    """Joint rotations read from the video (HMR 2.0, see scripts/hmr_poses.py) at `times` (s), or None.
+
+    The file holds "times" (K,) and "body_pose" (K, 23, 3: axis-angle); between its frames the rotations are
+    blended, and outside them they are NaN (unknown).
+    """
+    if not path.exists():
+        return None
+    data = np.load(path)
+    t, pose = data["times"], data["body_pose"]
+    out = np.full((len(times), 23, 3), np.nan)
+    if len(t) < 2:
+        return out
+    inside = (times >= t[0]) & (times <= t[-1])
+    k = np.clip(np.searchsorted(t, times[inside]), 1, len(t) - 1)
+    a = ((times[inside] - t[k - 1]) / (t[k] - t[k - 1]))[:, None, None]
+    out[inside] = pose[k - 1] * (1 - a) + pose[k] * a
+    return out
+
+
 def build(pose3d_path: Path, serve: dict, folder: Path, progress=None, pose2d_path: Path | None = None) -> dict:
     """Fit and store the body for one serve, here and now. Returns the stored timing.
 
-    The 2D tracking is read from `pose2d_path`, by default the pose.json beside the 3D pose.
+    The 2D tracking is read from `pose2d_path`, by default the pose.json beside the 3D pose. Joint rotations
+    read from the video by a body model (see `start_pose`) are used where they are stored beside the 3D pose.
     """
     from app.body.fit import MAX_FPS, fit
 
@@ -250,8 +271,14 @@ def build(pose3d_path: Path, serve: dict, folder: Path, progress=None, pose2d_pa
         lift = foot_lift(pose2d, data)[lo:hi:step]
         image = image_targets(pose2d, data)[lo:hi:step]
     up = (data.get("up") or {}).get(str(serve["number"]))
+    if up is not None:
+        # Rebuilt from several cameras, the 3D pose already agrees with every camera's 2D tracking; one camera's
+        # own tracking, where it loses a blurred hand, would only pull the body off what the others agree on.
+        image = None
+    times = (lo + np.arange(len(frames)) * step) / fps
     result = fit(_model(), frames, progress=progress, fps=fps / step, floor=-float(data["floor_y"]),
-                 foot_lift=lift, image=image, pose_prior=_pose_prior(), up=up)
+                 foot_lift=lift, image=image, pose_prior=_pose_prior(), up=up,
+                 start_pose=start_pose(pose3d_path.with_name(f"hmr_serve_{serve['number']}.npz"), times))
     write(folder, serve["number"], result["vertices"], first_frame=lo, step=step, fps=fps,
           error_cm=result["error_cm"])
     log.info("Built body for serve %d (%d frames, median joint error %.1f cm)", serve["number"], len(frames),

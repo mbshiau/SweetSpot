@@ -200,3 +200,35 @@ def test_several_cameras_fix_the_depth_one_camera_gets_wrong():
     after = np.abs(motion[:, body, 2] - truth[:, body, 2]).mean()
     assert after < before / 3
     assert all(r["error_torso"] < 0.15 for r in report)
+
+
+def test_contact_is_where_the_hitting_arm_points_straight_up():
+    import numpy as np
+
+    from app.body import multiview
+
+    fps, frames = 60.0, []
+    for i in range(60):
+        p = np.zeros((33, 4))
+        p[:, 3] = 1.0
+        angle = np.radians(90 - 6 * (i - 35))  # sweeps from horizontal through vertical (frame 35) and on
+        p[12, :3] = [0.2, -0.5, 0.0]
+        p[16, :3] = p[12, :3] + 0.6 * np.array([np.cos(angle), -np.sin(angle), 0.0])  # y points down
+        frames.append(p.tolist())
+    t = multiview.arm_straight_up(frames, [0.0, -1.0, 0.0], fps, contact_s=40 / fps)
+    assert round(t * fps) == 35
+
+
+def test_start_pose_blends_between_the_frames_read_from_the_video(tmp_path):
+    import numpy as np
+
+    from app.body import service
+
+    path = tmp_path / "hmr_serve_1.npz"
+    pose = np.zeros((2, 23, 3))
+    pose[1, 18] = [0.0, 1.0, 0.0]
+    np.savez(path, times=np.array([1.0, 2.0]), body_pose=pose)
+    out = service.start_pose(path, np.array([0.5, 1.5, 2.5]))
+    assert np.isnan(out[0]).all() and np.isnan(out[2]).all()  # outside the frames read: unknown
+    assert np.allclose(out[1, 18], [0.0, 0.5, 0.0])
+    assert service.start_pose(tmp_path / "missing.npz", np.array([1.0])) is None

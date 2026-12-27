@@ -16,6 +16,7 @@ from app.body.smpl import SMPL, matrix_to_axis_angle
 # MediaPipe's shoulder points sit on top of the shoulder, not at the joint inside it, so they are matched to a
 # point on the surface (see _shoulder_tops); matching them to the joints pulls the shoulders into a shrug.
 SHOULDERS = {11: 16, 12: 17}
+SHOULDER_WEIGHT = 1.0
 JOINT_TARGETS = {
     13: (18, 1.0), 14: (19, 1.0),  # elbows
     15: (20, 1.0), 16: (21, 1.0),  # wrists
@@ -49,6 +50,15 @@ FOOT_JOINTS = [7, 8, 10, 11]  # ankles and feet
 # deep knee bend (the hip, knee and ankle points of MediaPipe and SMPL do not sit at quite the same places).
 KNEES = [((23, 25, 27), (1, 4, 7)), ((24, 26, 28), (2, 5, 8))]  # (MediaPipe hip, knee, ankle), (SMPL ...)
 KNEE_ANGLE_WEIGHT = 1.0
+# The arms are matched by the direction of each bone as well: MediaPipe's shoulder point sits a few centimetres
+# off SMPL's shoulder joint, and in a fast swing, with the elbow behind the head, points alone let the forearm end
+# up pointing the wrong way. (MediaPipe from, to), (SMPL from, to) per bone.
+ARM_BONES = [((11, 13), (16, 18)), ((13, 15), (18, 20)), ((12, 14), (17, 19)), ((14, 16), (19, 21))]
+ARM_DIRECTION_WEIGHT = 1.0
+# The arm joints (SMPL 16-23), left free of smoothing when the fit starts from rotations read from the video
+# (`start_pose`): a serve's arm turns a long way between frames, and smoothing holds it back, while with rotations
+# to start from the arm needs no help to stay on the right side of its twist.
+ARM_JOINTS = [16, 17, 18, 19, 20, 21, 22, 23]
 # What each joint can do, as ranges (degrees) of its rotation about SMPL's local x, y and z axes: a knee or elbow
 # only folds one way, and an ankle cannot twist far. Without these the fit bends joints in impossible ways to
 # reach noisy points (MediaPipe's foot points especially). Joints not listed are free.
@@ -63,6 +73,8 @@ JOINT_LIMITS = {
     13: ((-25, 25), (-30, 30), (-30, 30)), 14: ((-25, 25), (-30, 30), (-30, 30)),  # collarbones
 }
 LIMIT_WEIGHT = 10.0
+# How strongly each joint's rotation is held from jumping between frames (SMPL joints 1-23).
+POSE_STEP_WEIGHT = np.ones(23) * 0.05
 # A learned score of how natural a pose is (SMPLify's mixture of Gaussians), if its file is installed.
 POSE_PRIOR_WEIGHT = 0.001
 
@@ -212,7 +224,7 @@ def _limit_tensors() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
 def fit(model: SMPL, frames: list, iterations: int = 300,
         progress: Callable[[float], None] | None = None, fps: float = 30.0, floor: float | None = None,
         foot_lift: np.ndarray | None = None, image: np.ndarray | None = None, pose_prior=None,
-        up: list[float] | None = None) -> dict:
+        up: list[float] | None = None, start_pose: np.ndarray | None = None) -> dict:
     """Fit the body to `frames` (pose3d frames: 33 x [x, y, z, visibility] or None), sampled at `fps`.
 
     The serve is levelled, and the body stands on a floor found from the standing feet; `floor` (scene y) is
@@ -223,6 +235,9 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
     tracking in the image is far more accurate than its 3D estimate, so the body is fitted to line up with the
     video, and the 3D estimate mostly supplies depth. `up` is which way is up in the 3D pose's axes (y down),
     where it is known (from several cameras); otherwise the player is taken to stand upright at the start.
+    `start_pose` (N, 23, 3: axis-angle, NaN where unknown) is where each frame's joint rotations start from, such
+    as a model that reads them from the video: the fit starts from rest otherwise, and in a fast swing it can end
+    up twisting an arm the wrong way round to reach the same points.
     Returns {"vertices": (N, V, 3) float32 in scene coordinates, "betas", "error_cm"}.
     """
     pos, conf = _targets(frames)
@@ -245,13 +260,24 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
     lift = np.zeros((n, 2)) if foot_lift is None else np.nan_to_num(np.asarray(foot_lift, dtype=float)[:n])
     lift = _gaussian_smooth(lift, 0.05 * fps)
     sole_height = np.stack([pos[:, list(lms), 1].min(axis=1) - floor_here for _, lms in SOLES.values()], axis=1)
+    # The 3D pose keeps the hips at one height, so a jump shows only as feet that must be off the ground. Where
+    # both feet must be higher than the 3D pose puts them, the whole body rises by what the lower one needs: a
+    # jump, rather than legs folded up to reach.
+    rise = np.clip((np.maximum(lift, 0) - sole_height).min(axis=1), 0, None)
+    rise = _gaussian_smooth(rise[:, None], 0.05 * fps)[:, 0]
+    pos[:, :, 1] += rise[:, None]
+    sole_height = sole_height + rise[:, None]
     sigmoid = lambda x: 1 / (1 + np.exp(-x))  # noqa: E731
     planted = sigmoid((PLANTED_M - sole_height) / 0.01) * sigmoid((LIFTED_M - lift) / 0.01)
     planted = _gaussian_smooth(planted, 0.05 * fps)
     lift_t = torch.tensor(np.repeat(lift * (1 - planted), 2, axis=1), dtype=torch.float32)
     sole_vertices = torch.tensor([v for vs, _ in SOLES.values() for v in vs])  # L heel, L toe, R heel, R toe
     planted_t = torch.tensor(np.repeat(planted, 2, axis=1), dtype=torch.float32)
-    smooth_w = torch.tensor(SMOOTH_WEIGHT, dtype=torch.float32)
+    smooth_np, step_np = SMOOTH_WEIGHT.copy(), POSE_STEP_WEIGHT.copy()
+    if start_pose is not None:
+        smooth_np[ARM_JOINTS] = 0.0
+        step_np[[j - 1 for j in ARM_JOINTS]] = 0.0
+    smooth_w = torch.tensor(smooth_np, dtype=torch.float32)
     prior_w = torch.tensor(PRIOR_WEIGHT, dtype=torch.float32)
     j_ids = list(JOINT_TARGETS)
     v_ids = list(VERTEX_TARGETS)
@@ -271,6 +297,8 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
         img = np.asarray(image, dtype=float)[:n]
         img_ok = np.isfinite(img).all(-1)
         img = np.nan_to_num(img)
+        # The image targets sit around the 3D pose's hips: raise them with the body (scene up, seen in the image).
+        img = img + rise[:, None, None] * np.array([level_r[1, 0], -level_r[1, 1]])
         img[:, rest] = _gaussian_smooth(img[:, rest], sigma)
         img[:, arms] = _gaussian_smooth(img[:, arms], sigma / 3)
         img_conf = conf * img_ok
@@ -291,14 +319,18 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
         return torch.stack([x[..., 0], -x[..., 1]], dim=-1)
 
     lim_low, lim_high, lim_mask = _limit_tensors()
+    pose_step_w = torch.tensor(step_np, dtype=torch.float32)[None, :, None]
 
     knee_cos = torch.tensor(np.stack([_cos(pos[:, h], pos[:, k], pos[:, a]) for (h, k, a), _ in KNEES], 1),
                             dtype=torch.float32)
     knee_w = torch.tensor(np.stack([conf[:, list(lms)].min(1) for lms, _ in KNEES], 1), dtype=torch.float32)
+    arm_dir = np.stack([pos[:, b] - pos[:, a] for (a, b), _ in ARM_BONES], 1)
+    arm_dir_t = torch.tensor(arm_dir / (np.linalg.norm(arm_dir, axis=-1, keepdims=True) + 1e-9), dtype=torch.float32)
+    arm_w = torch.tensor(np.stack([conf[:, [a, b]].min(1) for (a, b), _ in ARM_BONES], 1), dtype=torch.float32)
     shoulder_tops = _shoulder_tops(model)
     v_ids = v_ids + list(SHOULDERS)
     v_target = torch.tensor(pos[:, v_ids], dtype=torch.float32)
-    v_weight = torch.tensor(conf[:, v_ids] * ([w for _, w in VERTEX_TARGETS.values()] + [1.0, 1.0]),
+    v_weight = torch.tensor(conf[:, v_ids] * ([w for _, w in VERTEX_TARGETS.values()] + [SHOULDER_WEIGHT] * len(SHOULDERS)),
                             dtype=torch.float32)
     smpl_vertices = torch.tensor([v for v, _ in VERTEX_TARGETS.values()] + shoulder_tops + sole_vertices.tolist())
     n_targets = len(v_ids)
@@ -307,7 +339,8 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
     build = torch.zeros(model.n_betas - 1)
     build[0] = SLIM_BUILD
     orient = torch.tensor(_initial_orientation(pos), dtype=torch.float32, requires_grad=True)
-    body = torch.zeros(n, 23, 3, requires_grad=True)
+    body0 = np.zeros((n, 23, 3)) if start_pose is None else np.nan_to_num(np.asarray(start_pose, dtype=float)[:n])
+    body = torch.tensor(body0, dtype=torch.float32, requires_grad=True)
     hips = (pos[:, 23] + pos[:, 24]) / 2
     transl = torch.tensor(hips, dtype=torch.float32, requires_grad=True)
 
@@ -342,6 +375,9 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
             c = (u * w).sum(-1) / (u.norm(dim=-1) * w.norm(dim=-1) + 1e-9)
             bend = bend + (knee_w[:, side] * (c - knee_cos[:, side]) ** 2).sum()
         data = data + KNEE_ANGLE_WEIGHT * bend / n
+        bones = torch.stack([joints[:, b] - joints[:, a] for _, (a, b) in ARM_BONES], 1)
+        cos = (bones * arm_dir_t).sum(-1) / (bones.norm(dim=-1) + 1e-9)
+        data = data + ARM_DIRECTION_WEIGHT * (arm_w * (1 - cos)).sum() / n
         if use_image:
             seen = IMAGE_WEIGHT * (img_j_w * ((in_image(joints[:, img_j_smpl]) - img_j_t) ** 2).sum(-1)).sum() \
                 + IMAGE_WEIGHT * (img_v_w * ((in_image(torch.cat([verts, soles], 1)) - img_v_t) ** 2).sum(-1)).sum()
@@ -350,7 +386,7 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
         if n > 2:
             accel = joints[2:] - 2 * joints[1:-1] + joints[:-2]
             smooth = 2.0 * (smooth_w[None, :, None] * accel ** 2).sum() / n \
-                + 0.05 * ((body[1:] - body[:-1]) ** 2).sum() / n
+                + (pose_step_w * (body[1:] - body[:-1]) ** 2).sum() / n
         return data, prior + smooth + ground
 
     # Stage 1: place and turn the body and fit its size; stage 2: everything.
@@ -386,4 +422,4 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
         vertices[:, :, 1] += floor - floor_here
     return {"vertices": vertices, "betas": betas.numpy(), "error_cm": float(err.median() * 100),
             "transl": transl.detach().numpy(), "floor_here": floor_here, "level": (level_r, level_c),
-            "pose": pose.numpy()}
+            "pose": pose.numpy(), "joints": joints.numpy(), "targets": j_target.numpy(), "target_ids": j_ids}
