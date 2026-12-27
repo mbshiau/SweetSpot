@@ -1,4 +1,4 @@
-"""Read a pro's joint rotations from the video with HMR 2.0, for the body fit to start from.
+"""Read a player's joint rotations from the video with HMR 2.0, for the body fit to start from.
 
 The body fit (app.body.fit) starts each frame from rest. In a fast serve the hitting arm turns a long way between
 frames and the fit can end up with the arm twisted the wrong way round, reaching the same points with an elbow
@@ -6,12 +6,14 @@ that bends backwards. HMR 2.0 (4D-Humans, https://github.com/shubham-goel/4D-Hum
 rotations from the pixels, so the fit starts on the right side of the twist.
 
 HMR 2.0 is not one of the app's dependencies (it is large, and its weights are for non-commercial use): run this
-with Python from an environment where it is installed, once per pro serve. It writes
-`<pro folder>/hmr_serve_<n>.npz` (times, and body_pose as axis-angle, 23 x 3), which app.body.service.build reads.
+with Python from an environment where it is installed (app.body.hmr runs it for uploads when that environment is
+set up; for a pro, run it by hand once per serve). It writes `hmr_serve_<n>.npz` beside the 3D pose, which
+app.body.service.build reads: times, body_pose (axis-angle, 23 x 3) and keypoints (where HMR puts the body's joints
+in the picture, in pixels, OpenPose BODY_25 order: used to tell the player's left side from the right).
 
 usage: python scripts/hmr_poses.py VIDEO POSE_JSON T0 T1 OUT.npz [--step 4]
 
-VIDEO and POSE_JSON are the pro's analysed video and its pose.json (MediaPipe's 2D tracking, which places the crop
+VIDEO and POSE_JSON are the analysed video and its pose.json (MediaPipe's 2D tracking, which places the crop
 around the player, so no person detector is needed); T0..T1 (s) is the stretch to read, such as the trophy
 position to just after contact. --step reads every n-th tracked frame (the fit blends between them).
 """
@@ -78,7 +80,7 @@ def main() -> None:
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     model, cfg = load_model(device)
     cap = cv2.VideoCapture(args.video)
-    times, body = [], []
+    times, body, keypoints = [], [], []
     first, last = int(round(args.t0 * fps)), min(len(pose["frames"]), int(round(args.t1 * fps)))
     for i in range(first, last, args.step):
         landmarks = pose["frames"][i]
@@ -97,10 +99,15 @@ def main() -> None:
         with torch.no_grad():
             out = model(recursive_to(batch, device))
         rotations = out["pred_smpl_params"]["body_pose"][0].cpu().numpy()  # (23, 3, 3)
+        # Keypoints come in the crop's coordinates (-0.5..0.5 of the box): back to the video's pixels.
+        kp = out["pred_keypoints_2d"][0, :25].cpu().numpy() * float(batch["box_size"][0]) + batch["box_center"][0].numpy()
         times.append(i / fps)
         body.append(Rotation.from_matrix(rotations).as_rotvec())
+        keypoints.append(kp)
         print(f"{i / fps:.2f}s", flush=True)
-    np.savez_compressed(args.out, times=np.asarray(times), body_pose=np.asarray(body))
+    tmp = Path(args.out).with_suffix(".partial.npz")
+    np.savez_compressed(tmp, times=np.asarray(times), body_pose=np.asarray(body), keypoints=np.asarray(keypoints))
+    tmp.replace(args.out)  # only a finished file appears under the real name
     print(f"Saved {len(times)} frames to {args.out}")
 
 

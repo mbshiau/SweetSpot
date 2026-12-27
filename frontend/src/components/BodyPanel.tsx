@@ -56,8 +56,16 @@ function OwnBody({ serve, status, onBuild, error }: {
         <p className="text-soft">
           Serve {serve.number} has a realistic body
           {status.meta && <span className="text-muted"> (fits the tracked joints to within {status.meta.error_cm} cm, typically)</span>}.
+          {status.meta?.hmr && <span className="text-muted"> Its joint rotations are read from the video with HMR 2.0.</span>}
         </p>
-        <button onClick={onBuild} className={buttonSecondary}>Rebuild</button>
+        {status.improving ? (
+          <p className="flex items-center gap-2 text-xs text-muted">
+            <span className="size-2 animate-pulse rounded-full bg-accent" />
+            Improving it from the video with HMR 2.0. This takes a minute or more, and the 3D view updates by itself.
+          </p>
+        ) : (
+          <button onClick={onBuild} className={buttonSecondary}>Rebuild</button>
+        )}
       </div>
     )
   }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, STAGE_LABELS, type Analysis, type Metric, type PoseData } from '../api'
+import { api, STAGE_LABELS, type Analysis, type Metric, type PoseData, type ServeResult } from '../api'
 import { MetricsPanel, MotionChart, PhaseStrip, QualityPanel } from '../components/AnalysisPanels'
 import { Badge, Card, ConfidenceBadge, ProgressBar } from '../components/ui'
 import { buttonPrimary, buttonSecondary, formatTime } from '../format'
@@ -140,19 +140,6 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <ReferenceControl analysis={analysis} onChange={comparison.reload} />
-          {result.serves.length > 1 &&
-            result.serves.map((s, i) => (
-              <button
-                key={s.number}
-                onClick={() => {
-                  setServeIndex(i)
-                  seek(s.start_time)
-                }}
-                className={i === serveIndex ? buttonPrimary : buttonSecondary}
-              >
-                Serve {s.number}
-              </button>
-            ))}
           <a href={api.overlayUrl(analysis.id)} className={buttonSecondary} download>
             Download annotated video
           </a>
@@ -183,6 +170,17 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
             compareRequest={comparison.picked}
             bodies={body.sources}
           />
+          {result.serves.length > 1 && (
+            <ServeCards
+              src={api.videoUrl(analysis.id)}
+              serves={result.serves}
+              current={serveIndex}
+              onPick={(i) => {
+                setServeIndex(i)
+                seek(result.serves[i].start_time)
+              }}
+            />
+          )}
           {serve && <PhaseStrip phases={serve.phases} current={time} onSeek={seek} />}
         </div>
         <div className="space-y-4">
@@ -233,6 +231,42 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
       {/* AI coaching feedback (components/FeedbackPanel.tsx) is built but switched off for now. */}
       {serve && <BodyPanel serve={serve} body={body} refName={comparison.spec ? comparison.reference?.name ?? null : null} />}
       {serve && <ComparePanel analysis={analysis} serve={serve} comparison={comparison} />}
+    </div>
+  )
+}
+
+/** One card per serve in the video, each showing its contact frame; picking one plays that serve. */
+function ServeCards({ src, serves, current, onPick }: {
+  src: string
+  serves: ServeResult[]
+  current: number
+  onPick: (index: number) => void
+}) {
+  return (
+    <div className="flex snap-x gap-3 overflow-x-auto pb-1">
+      {serves.map((s, i) => (
+        <button
+          key={s.number}
+          onClick={() => onPick(i)}
+          className={`w-44 shrink-0 snap-start rounded-xl border-2 bg-panel p-2 text-left transition-colors ${
+            i === current ? 'border-accent' : 'border-transparent hover:border-line'
+          }`}
+        >
+          <div className="relative aspect-video overflow-hidden rounded-lg bg-black">
+            {/* The frame at contact, from the video itself (a media fragment, so only that frame loads). */}
+            <video src={`${src}#t=${s.contact_time}`} className="size-full object-cover" preload="metadata" muted playsInline tabIndex={-1} />
+            <span className="absolute inset-0 grid place-items-center">
+              <svg viewBox="0 0 24 24" className="size-8 text-white drop-shadow" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round">
+                <path d="M7 4.5v15l12-7.5Z" />
+              </svg>
+            </span>
+          </div>
+          <div className="mt-2 flex items-baseline justify-between">
+            <span className="text-sm font-semibold text-fg">Serve {s.number}</span>
+            <span className="font-mono text-xs text-muted">{formatTime(s.contact_time)}</span>
+          </div>
+        </button>
+      ))}
     </div>
   )
 }

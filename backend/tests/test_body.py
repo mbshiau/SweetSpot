@@ -232,3 +232,41 @@ def test_start_pose_blends_between_the_frames_read_from_the_video(tmp_path):
     assert np.isnan(out[0]).all() and np.isnan(out[2]).all()  # outside the frames read: unknown
     assert np.allclose(out[1, 18], [0.0, 0.5, 0.0])
     assert service.start_pose(tmp_path / "missing.npz", np.array([1.0])) is None
+
+
+def test_fix_sides_swaps_back_an_arm_labelled_on_the_wrong_side(tmp_path):
+    import numpy as np
+
+    from app.body import service
+
+    # A player facing the camera: their left arm on the image's right. HMR (BODY_25 keypoints) agrees with that.
+    left_arm, right_arm = [(0.6, 0.3), (0.65, 0.4), (0.7, 0.5)], [(0.4, 0.3), (0.35, 0.4), (0.3, 0.5)]
+    kp = np.zeros((2, 25, 2))
+    for (l, r), a, b in zip([(5, 2), (6, 3), (7, 4)], left_arm, right_arm, strict=True):
+        kp[:, l], kp[:, r] = np.multiply(a, 100), np.multiply(b, 100)
+    for (l, r), a, b in zip([(12, 9), (13, 10), (14, 11)], [(0.55, 0.6), (0.55, 0.75), (0.55, 0.9)],
+                            [(0.45, 0.6), (0.45, 0.75), (0.45, 0.9)], strict=True):
+        kp[:, l], kp[:, r] = np.multiply(a, 100), np.multiply(b, 100)
+    path = tmp_path / "hmr_serve_1.npz"
+    np.savez(path, times=np.array([0.0, 1.0]), body_pose=np.zeros((2, 23, 3)), keypoints=kp)
+
+    def frame(swap_arms):
+        f = [[0.5, 0.5, 0.0, 1.0] for _ in range(33)]
+        for (l, r), a, b in zip([(11, 12), (13, 14), (15, 16)], left_arm, right_arm, strict=True):
+            f[l], f[r] = ([*b, 0.0, 1.0], [*a, 0.0, 1.0]) if swap_arms else ([*a, 0.0, 1.0], [*b, 0.0, 1.0])
+        for (l, r), a, b in zip([(23, 24), (25, 26), (27, 28)], [(0.55, 0.6), (0.55, 0.75), (0.55, 0.9)],
+                                [(0.45, 0.6), (0.45, 0.75), (0.45, 0.9)], strict=True):
+            f[l], f[r] = [*a, 0.0, 1.0], [*b, 0.0, 1.0]
+        return f
+
+    pose2d = {"width": 100, "height": 100, "fps": 2, "frames": [frame(False), frame(True), frame(False)]}
+    pose3d = {"frames": [frame(False), frame(True), frame(False)]}
+    assert service.fix_sides(path, pose2d, pose3d) == 1  # only the middle frame's arms
+    assert pose2d["frames"][1] == frame(False) and pose3d["frames"][1] == frame(False)
+
+
+def test_hmr_reads_from_before_the_trophy_position_to_after_contact():
+    from app.body import hmr
+
+    serve = {"contact_time": 3.0, "phases": [{"key": "trophy", "time": 2.4}, {"key": "contact", "time": 3.0}]}
+    assert hmr.window(serve) == pytest.approx((2.25, 3.35))

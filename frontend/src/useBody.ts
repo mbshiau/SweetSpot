@@ -32,6 +32,8 @@ export function useBody(analysisId: string, serve: ServeResult | null, refId: st
         if (cancelled) return
         setOwn({ key: ownKey, status })
         if (status.status === 'queued' || status.status === 'running') timer = window.setTimeout(poll, 1000)
+        // HMR 2.0 takes a minute or more per serve: check back now and then for the improved body.
+        else if (status.improving) timer = window.setTimeout(poll, 5000)
       }, () => {})
     void poll()
     return () => {
@@ -76,7 +78,7 @@ export function useBody(analysisId: string, serve: ServeResult | null, refId: st
   const ownMeta = ownStatus?.status === 'ready' ? ownStatus.meta : undefined
   const refMeta = refStatus?.status === 'ready' ? refStatus.meta : undefined
   const sources = useMemo<{ own: BodySource | null; ref: BodySource | null }>(() => ({
-    own: ownMeta && serve ? { url: api.bodyDataUrl(analysisId, serve.number), meta: ownMeta } : null,
+    own: ownMeta && serve ? { url: api.bodyDataUrl(analysisId, serve.number, !!ownMeta.hmr), meta: ownMeta } : null,
     ref: refMeta && refId && refServe ? { url: api.referenceBodyDataUrl(refId, refServe.number), meta: refMeta } : null,
   }), [ownMeta, refMeta, analysisId, serve, refId, refServe])
 

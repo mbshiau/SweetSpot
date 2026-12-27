@@ -251,6 +251,55 @@ def start_pose(path: Path, times: np.ndarray) -> np.ndarray | None:
     return out
 
 
+# Left/right landmark groups (MediaPipe left, right) and the matching HMR keypoints (OpenPose BODY_25 left, right).
+SIDE_GROUPS = [
+    ([(11, 12), (13, 14), (15, 16), (17, 18), (19, 20), (21, 22)], [(5, 2), (6, 3), (7, 4)]),
+    ([(23, 24), (25, 26), (27, 28), (29, 30), (31, 32)], [(12, 9), (13, 10), (14, 11)]),
+]
+# How much closer to HMR's joints the exchanged labels must be before a frame is relabelled.
+SIDE_MARGIN = 0.7
+
+
+def fix_sides(path: Path, pose2d: dict, pose3d: dict) -> int:
+    """Swap back arms and legs that the 2D tracking labelled with the wrong side, where HMR 2.0 read the frame.
+
+    HMR reads the whole body at once, so it rarely mixes up the player's sides; MediaPipe, landmark by landmark,
+    sometimes does in a fast swing. Each frame's arms (and legs) are exchanged, in both poses (in place), when
+    exchanged they lie clearly closer to where HMR put them (blended between the frames it read). Returns how many
+    groups were exchanged.
+    """
+    if not path.exists():
+        return 0
+    data = np.load(path)
+    if "keypoints" not in data or len(data["times"]) < 2:
+        return 0
+    t, kp = data["times"], data["keypoints"]
+    w, h, fps = pose2d["width"], pose2d["height"], float(pose2d["fps"])
+    frames2d, frames3d = pose2d["frames"], pose3d["frames"]
+    swapped = 0
+    for i in range(int(np.ceil(t[0] * fps)), min(len(frames2d), int(t[-1] * fps) + 1)):
+        if not frames2d[i]:
+            continue
+        k = int(np.clip(np.searchsorted(t, i / fps), 1, len(t) - 1))
+        a = (i / fps - t[k - 1]) / (t[k] - t[k - 1])
+        ref = kp[k - 1] * (1 - a) + kp[k] * a
+        px = np.asarray(frames2d[i], dtype=float)[:, :2] * [w, h]
+        for landmarks, keypoints in SIDE_GROUPS:
+            n = len(keypoints)
+            keep = sum(np.linalg.norm(px[l] - ref[kl]) + np.linalg.norm(px[r] - ref[kr])
+                       for (l, r), (kl, kr) in zip(landmarks[:n], keypoints, strict=True))
+            swap = sum(np.linalg.norm(px[r] - ref[kl]) + np.linalg.norm(px[l] - ref[kr])
+                       for (l, r), (kl, kr) in zip(landmarks[:n], keypoints, strict=True))
+            if swap < SIDE_MARGIN * keep:
+                for frames in (frames2d, frames3d):
+                    if i < len(frames) and frames[i]:
+                        f = frames[i]
+                        for l, r in landmarks:
+                            f[l], f[r] = f[r], f[l]
+                swapped += 1
+    return swapped
+
+
 def build(pose3d_path: Path, serve: dict, folder: Path, progress=None, pose2d_path: Path | None = None) -> dict:
     """Fit and store the body for one serve, here and now. Returns the stored timing.
 
@@ -260,14 +309,17 @@ def build(pose3d_path: Path, serve: dict, folder: Path, progress=None, pose2d_pa
     from app.body.fit import MAX_FPS, fit
 
     data = json.loads(pose3d_path.read_text())
+    hmr_path = pose3d_path.with_name(f"hmr_serve_{serve['number']}.npz")
+    pose2d_path = pose2d_path or pose3d_path.with_name("pose.json")
+    pose2d = json.loads(pose2d_path.read_text()) if pose2d_path.exists() else None
+    if pose2d is not None and fix_sides(hmr_path, pose2d, data):
+        log.info("HMR 2.0 put back mixed-up left/right landmarks for serve %d", serve["number"])
     fps = float(data["fps"])
     lo, hi = serve_range(serve, fps, len(data["frames"]), data["frames"])
     step = max(1, round(fps / MAX_FPS))
     frames = data["frames"][lo:hi:step]
-    pose2d_path = pose2d_path or pose3d_path.with_name("pose.json")
     lift = image = None
-    if pose2d_path.exists():
-        pose2d = json.loads(pose2d_path.read_text())
+    if pose2d is not None:
         lift = foot_lift(pose2d, data)[lo:hi:step]
         image = image_targets(pose2d, data)[lo:hi:step]
     up = (data.get("up") or {}).get(str(serve["number"]))
@@ -278,9 +330,9 @@ def build(pose3d_path: Path, serve: dict, folder: Path, progress=None, pose2d_pa
     times = (lo + np.arange(len(frames)) * step) / fps
     result = fit(_model(), frames, progress=progress, fps=fps / step, floor=-float(data["floor_y"]),
                  foot_lift=lift, image=image, pose_prior=_pose_prior(), up=up,
-                 start_pose=start_pose(pose3d_path.with_name(f"hmr_serve_{serve['number']}.npz"), times))
+                 start_pose=start_pose(hmr_path, times))
     write(folder, serve["number"], result["vertices"], first_frame=lo, step=step, fps=fps,
-          error_cm=result["error_cm"])
+          error_cm=result["error_cm"], hmr=hmr_path.exists())
     log.info("Built body for serve %d (%d frames, median joint error %.1f cm)", serve["number"], len(frames),
              result["error_cm"])
     return meta(folder, serve["number"])
@@ -298,11 +350,14 @@ def _run(key: str, pose3d_path: Path, serve: dict, folder: Path) -> None:
 
 
 def write(folder: Path, serve: int, vertices: np.ndarray, *, first_frame: int, step: int, fps: float,
-          error_cm: float) -> None:
+          error_cm: float, hmr: bool = False) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     path, data = files(folder, serve)
     mm = np.clip(np.round(vertices * 1000), -32767, 32767).astype("<i2")
-    data.write_bytes(mm.tobytes())
+    # Replaced whole, so a body rebuilt while it is being shown is never read half-written.
+    tmp = data.with_suffix(".bin.partial")
+    tmp.write_bytes(mm.tobytes())
+    tmp.replace(data)
     path.write_text(json.dumps({
         "serve": serve,
         "first_frame": first_frame,
@@ -313,4 +368,5 @@ def write(folder: Path, serve: int, vertices: np.ndarray, *, first_frame: int, s
         "error_cm": round(error_cm, 1),
         "version": FIT_VERSION,
         "model": _model_name(),
+        "hmr": hmr,
     }))

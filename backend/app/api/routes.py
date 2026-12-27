@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import pro_library, storage, worker
+from app.body import hmr
 from app.body import service as body
 from app.config import get_settings
 from app.db import get_session
@@ -176,8 +177,12 @@ def _serve(analysis: Analysis, number: int) -> dict:
 @router.get("/analyses/{analysis_id}/serves/{number}/body")
 def get_body(analysis_id: str, number: int, session: Session = Depends(get_session)) -> dict:
     analysis = _get(session, analysis_id)
-    _serve(analysis, number)
-    return body.status(f"{analysis.id}:{number}", storage.body_dir(analysis.id), number)
+    serve = _serve(analysis, number)
+    key = f"{analysis.id}:{number}"
+    # Analyses made before HMR was set up get their bodies improved when they are next looked at.
+    hmr.enqueue(key, storage.normalized_path(analysis.video.id), storage.pose_path(analysis.id),
+                storage.pose3d_path(analysis.id), serve, storage.body_dir(analysis.id))
+    return {**body.status(key, storage.body_dir(analysis.id), number), "improving": hmr.improving(key)}
 
 
 @router.post("/analyses/{analysis_id}/serves/{number}/body", status_code=202)

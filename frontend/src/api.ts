@@ -139,6 +139,8 @@ export type BodyMeta = {
   n_vertices: number
   /** Median distance between the body's joints and the tracked joints. */
   error_cm: number
+  /** Built from joint rotations read from the video with HMR 2.0. */
+  hmr?: boolean
 }
 
 export type BodyStatus = {
@@ -146,6 +148,8 @@ export type BodyStatus = {
   progress?: number
   error?: string
   meta?: BodyMeta
+  /** HMR 2.0 is still reading this serve from the video: an improved body replaces this one when it is done. */
+  improving?: boolean
 }
 
 export type ReferenceDetail = Reference & { result: Pick<AnalysisResult, 'serves' | 'handedness' | 'quality'> }
@@ -238,7 +242,8 @@ export const api = {
   getBody: (id: string, serve: number) => request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`),
   buildBody: (id: string, serve: number) =>
     request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`, { method: 'POST' }),
-  bodyDataUrl: (id: string, serve: number) => `/api/analyses/${id}/serves/${serve}/body.bin`,
+  // A body improved with HMR 2.0 gets its own address, so the browser loads it rather than the earlier one.
+  bodyDataUrl: (id: string, serve: number, hmr = false) => `/api/analyses/${id}/serves/${serve}/body.bin${hmr ? '?hmr=1' : ''}`,
   getReferenceBody: (id: string, serve: number) => request<BodyStatus>(`/api/references/${id}/serves/${serve}/body`),
   referenceBodyDataUrl: (id: string, serve: number) => `/api/references/${id}/serves/${serve}/body.bin`,
   listReferences: () => request<Reference[]>('/api/references'),

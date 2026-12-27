@@ -111,6 +111,17 @@ def process(analysis_id: str, estimator: PoseEstimator | None = None) -> None:
         analysis.status, analysis.stage, analysis.progress = "completed", "completed", 1.0
         analysis.completed_at = datetime.now(UTC)
         session.commit()
+        _improve_bodies(analysis.id, video_row.id, result.get("serves") or [])
+
+
+def _improve_bodies(analysis_id: str, video_id: str, serves: list[dict]) -> None:
+    """Start improving the serves' bodies with HMR 2.0 in the background, where it is set up."""
+    from app.body import hmr
+
+    try:
+        hmr.enqueue_analysis(analysis_id, video_id, serves)
+    except Exception:  # noqa: BLE001 - the analysis is done either way
+        log.exception("Could not start HMR for %s", analysis_id)
 
 
 def _fail(session, analysis: Analysis, message: str) -> None:

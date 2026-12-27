@@ -73,6 +73,13 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
   }
 
   const fps = pose?.fps ?? 30
+  // "serve": the player plays and shows only the serve (its window); "all": the whole video.
+  const [scope, setScope] = useState<'serve' | 'all'>('serve')
+  const clipped = scope === 'serve' && !!serveWindow
+  const range: [number, number] = clipped ? serveWindow! : [0, duration]
+  const rangeRef = useRef<[number, number] | null>(null)
+  const windowStart = clipped ? serveWindow![0] : null
+  const windowEnd = clipped ? serveWindow![1] : null
 
   const draw = useCallback(
     (mediaTime: number) => {
@@ -110,6 +117,15 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
     [pose, showSkeleton, highlight, focus],
   )
 
+  // While only the serve is shown, playback stops at the end of the serve.
+  const holdInServe = useCallback((video: HTMLVideoElement, t: number) => {
+    const r = rangeRef.current
+    if (r && !video.paused && t >= r[1]) {
+      video.pause()
+      video.currentTime = r[1]
+    }
+  }, [])
+
   // Redraw on every presented video frame when supported, otherwise on animation frames.
   useEffect(() => {
     const video = videoRef.current
@@ -118,12 +134,14 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
     let raf = 0
     if (video.requestVideoFrameCallback) {
       const tick = (_: number, meta: { mediaTime: number }) => {
+        holdInServe(video, meta.mediaTime)
         draw(meta.mediaTime)
         handle = video.requestVideoFrameCallback!(tick)
       }
       handle = video.requestVideoFrameCallback(tick)
     } else {
       const loop = () => {
+        holdInServe(video, video.currentTime)
         draw(video.currentTime)
         raf = requestAnimationFrame(loop)
       }
@@ -139,7 +157,7 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
       video.removeEventListener('seeked', redraw)
       window.removeEventListener('resize', redraw)
     }
-  }, [draw])
+  }, [draw, holdInServe])
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = speed
@@ -148,8 +166,18 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
   const seek = useCallback((t: number) => {
     const video = videoRef.current
     if (!video) return
+    const r = rangeRef.current
+    if (r) t = Math.max(r[0], Math.min(r[1], t))
     video.currentTime = Math.max(0, Math.min(t, video.duration || t))
   }, [])
+
+  // Showing only the serve (or another serve): start at its beginning when the playhead is outside it.
+  useEffect(() => {
+    rangeRef.current = windowStart === null || windowEnd === null ? null : [windowStart, windowEnd]
+    const video = videoRef.current
+    if (!video || windowStart === null || windowEnd === null) return
+    if (video.currentTime < windowStart || video.currentTime > windowEnd) video.currentTime = windowStart
+  }, [windowStart, windowEnd])
 
   useImperativeHandle(
     ref,
@@ -168,8 +196,12 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
   const toggle = () => {
     const video = videoRef.current
     if (!video) return
-    if (video.paused) void video.play()
-    else video.pause()
+    if (video.paused) {
+      // At the end of the serve, play it again from the start.
+      const r = rangeRef.current
+      if (r && video.currentTime >= r[1] - 0.5 / fps) video.currentTime = r[0]
+      void video.play()
+    } else video.pause()
   }
 
   const step = (frames: number) => {
@@ -257,7 +289,7 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
 
       <div className="space-y-3 border-t border-line bg-panel px-4 py-3">
         <Timeline
-          duration={duration}
+          range={range}
           time={time}
           phases={phases}
           window={serveWindow}
@@ -275,10 +307,23 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
           <button onClick={() => step(1)} className="rounded-md px-2 py-1.5 text-muted hover:bg-fg/5 hover:text-fg" title="Next frame">
             frame ▶
           </button>
-          <span className="ml-1 font-mono text-xs text-muted">
-            {formatTime(time)} / {formatTime(duration)}
+          <span className="ml-1 font-mono text-xs text-muted" title={clipped ? `${formatTime(time)} in the whole video` : undefined}>
+            {formatTime(Math.max(0, time - range[0]))} / {formatTime(Math.max(0, range[1] - range[0]))}
           </span>
           <div className="ml-auto flex items-center gap-1">
+            {serveWindow && (
+              <div className="mr-3 flex rounded-full border border-line p-0.5 text-xs" title="Play only the serve, or the whole video">
+                {(['serve', 'all'] as const).map((s) => (
+                  <button
+                    key={s}
+                    onClick={() => setScope(s)}
+                    className={`rounded-full px-2.5 py-0.5 font-medium ${s === scope ? 'bg-fg/10 text-fg' : 'text-muted hover:text-fg'}`}
+                  >
+                    {s === 'serve' ? 'Serve' : 'All'}
+                  </button>
+                ))}
+              </div>
+            )}
             {SPEEDS.map((s) => (
               <button
                 key={s}
@@ -304,8 +349,9 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
   )
 }
 
-function Timeline({ duration, time, phases, window: serveWindow, selection, span, onSeek }: {
-  duration: number
+function Timeline({ range, time, phases, window: serveWindow, selection, span, onSeek }: {
+  /** The stretch of the video the timeline spans (s). */
+  range: [number, number]
   time: number
   phases: Phase[]
   window?: [number, number] | null
@@ -313,28 +359,33 @@ function Timeline({ duration, time, phases, window: serveWindow, selection, span
   span?: [number, number] | null
   onSeek: (t: number) => void
 }) {
-  const pct = (t: number) => (duration ? `${(t / duration) * 100}%` : '0%')
+  const [from, to] = range
+  const duration = to - from
+  const inside = (t: number) => t >= from - 1e-3 && t <= to + 1e-3
+  const pct = (t: number) => (duration > 0 ? `${((Math.max(from, Math.min(to, t)) - from) / duration) * 100}%` : '0%')
+  const width = (a: number, b: number) =>
+    duration > 0 ? `${(Math.max(0, Math.min(to, b) - Math.max(from, a)) / duration) * 100}%` : '0%'
   const [selStart, selEnd] = selection ?? [null, null]
   return (
     <div
       className="relative h-8 cursor-pointer select-none"
       onClick={(e) => {
         const rect = e.currentTarget.getBoundingClientRect()
-        onSeek(((e.clientX - rect.left) / rect.width) * duration)
+        onSeek(from + ((e.clientX - rect.left) / rect.width) * duration)
       }}
     >
       <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-fg/10" />
       {duration > 0 && span && (
         <div
           className="pointer-events-none absolute top-1/2 h-2.5 -translate-y-1/2 rounded-full border-2 border-accent bg-accent/25"
-          style={{ left: pct(span[0]), width: pct(span[1] - span[0]) }}
+          style={{ left: pct(span[0]), width: width(span[0], span[1]) }}
           title="Measured duration"
         />
       )}
       {duration > 0 && selStart !== null && selEnd !== null && selEnd > selStart && (
         <div
           className="pointer-events-none absolute inset-y-0 rounded-sm border-x-2 border-chart-2 bg-chart-2/15"
-          style={{ left: pct(selStart), width: pct(selEnd - selStart) }}
+          style={{ left: pct(selStart), width: width(selStart, selEnd) }}
           title="Selected segment"
         />
       )}
@@ -342,6 +393,7 @@ function Timeline({ duration, time, phases, window: serveWindow, selection, span
         [selStart, selEnd].map(
           (t, i) =>
             t !== null &&
+            inside(t) &&
             !(selStart !== null && selEnd !== null && selEnd > selStart) && (
               <div key={i} className="pointer-events-none absolute inset-y-0 w-0.5 bg-chart-2" style={{ left: pct(t) }} />
             ),
@@ -349,11 +401,11 @@ function Timeline({ duration, time, phases, window: serveWindow, selection, span
       {serveWindow && duration > 0 && (
         <div
           className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-accent/30"
-          style={{ left: pct(serveWindow[0]), width: pct(serveWindow[1] - serveWindow[0]) }}
+          style={{ left: pct(serveWindow[0]), width: width(serveWindow[0], serveWindow[1]) }}
         />
       )}
       {duration > 0 &&
-        phases.map((p) => (
+        phases.filter((p) => inside(p.time)).map((p) => (
           <button
             key={p.key}
             title={`${p.label} · ${formatTime(p.time)}`}

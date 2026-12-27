@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     # models/smpl/SMPL_MALE.pkl is used if present, else models/smpl/SMPL_NEUTRAL.pkl.
     smpl_model_path: Path | None = None
 
+    # HMR 2.0, which improves the realistic body from the video's pixels (see app/body/hmr.py): its own Python
+    # environment (venv/) and home folder with its weights (home/). Bodies are built without it when it is missing.
+    hmr_dir: Path = Path.home() / ".sweetspot" / "hmr"
+
     max_upload_mb: int = 500
     max_duration_s: float = 120.0
     allowed_extensions: tuple[str, ...] = (".mp4", ".mov")
