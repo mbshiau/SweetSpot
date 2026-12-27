@@ -212,9 +212,16 @@ async function request<T>(path: string, init?: RequestInit, options?: { notFound
   return (response.status === 204 ? undefined : await response.json()) as T
 }
 
+// Serves analysed before the recovery phase was dropped still list it: leave it out.
+function withoutRecovery<T extends { result: { serves: ServeResult[] } | null }>(item: T): T {
+  if (!item.result) return item
+  const serves = item.result.serves.map((s) => ({ ...s, phases: s.phases.filter((p) => p.key !== 'recovery') }))
+  return { ...item, result: { ...item.result, serves } }
+}
+
 export const api = {
   listAnalyses: () => request<AnalysisSummary[]>('/api/analyses'),
-  getAnalysis: (id: string) => request<Analysis>(`/api/analyses/${id}`),
+  getAnalysis: (id: string) => request<Analysis>(`/api/analyses/${id}`).then(withoutRecovery),
   getPose: (id: string) => request<PoseData>(`/api/analyses/${id}/pose`),
   deleteAnalysis: (id: string) => request<void>(`/api/analyses/${id}`, { method: 'DELETE' }),
   /** Analyse the same video again: only the given segment (in seconds), or the whole video when omitted. */
@@ -235,7 +242,7 @@ export const api = {
   getReferenceBody: (id: string, serve: number) => request<BodyStatus>(`/api/references/${id}/serves/${serve}/body`),
   referenceBodyDataUrl: (id: string, serve: number) => `/api/references/${id}/serves/${serve}/body.bin`,
   listReferences: () => request<Reference[]>('/api/references'),
-  getReference: (id: string) => request<ReferenceDetail>(`/api/references/${id}`),
+  getReference: (id: string) => request<ReferenceDetail>(`/api/references/${id}`).then(withoutRecovery),
   referencePose3dUrl: (id: string) => `/api/references/${id}/pose3d`,
   setReference: (id: string, name: string) =>
     request<Reference>(`/api/analyses/${id}/reference`, {

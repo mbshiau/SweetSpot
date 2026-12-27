@@ -29,7 +29,6 @@ PHASES = [
     ("acceleration", "Acceleration", "The hitting arm swings up toward the ball at peak upward speed."),
     ("contact", "Contact", "The racket meets the ball, just after the hitting hand reaches its highest point."),
     ("follow_through", "Follow-through", "The hitting arm comes down across the body after contact."),
-    ("recovery", "Recovery", "You regain balance and the body settles."),
 ]
 
 # How well each camera view supports a measurement (1.0 = ideal). 2D angles foreshorten when the movement
@@ -287,16 +286,9 @@ def _analyze_one(seq, px, scale, view, hit: Side, toss: Side, wrist_speed, peak:
 
     # Follow-through: the hitting hand comes down to its lowest point after contact.
     follow = _argmax(y_hit, contact + 1, clip(contact + f(1.0)) + 1, default=clip(contact + f(0.4)))
-    # Recovery: the body settles after the follow-through (at least a short moment after it).
-    recovery = clip(follow + f(0.3))
-    for i in range(clip(follow + max(1, f(0.15))), clip(contact + f(2.5)) + 1):
-        if np.isfinite(body_speed[i]) and body_speed[i] < STILL_BODY_SPEED:
-            recovery = i
-            break
-
     frames = {
         "start": start, "toss": toss_start, "trophy": trophy, "racket_drop": racket_drop,
-        "acceleration": acceleration, "contact": contact, "follow_through": follow, "recovery": recovery,
+        "acceleration": acceleration, "contact": contact, "follow_through": follow,
     }
     involved = {
         "start": _all(hit) + _all(toss),
@@ -306,7 +298,6 @@ def _analyze_one(seq, px, scale, view, hit: Side, toss: Side, wrist_speed, peak:
         "acceleration": [hit.shoulder, hit.elbow, hit.wrist],
         "contact": [hit.shoulder, hit.elbow, hit.wrist],
         "follow_through": [hit.shoulder, hit.elbow, hit.wrist],
-        "recovery": _all(hit) + _all(toss),
     }
     fps_factor = 1.0 if fps >= 50 else 0.9 if fps >= 28 else 0.7
 
@@ -323,7 +314,7 @@ def _analyze_one(seq, px, scale, view, hit: Side, toss: Side, wrist_speed, peak:
         })
 
     metrics = _measurements(seq, px, scale, view, hit, toss, frames, fps_factor)
-    lo, hi = clip(start - f(0.5)), clip(recovery + f(0.5))
+    lo, hi = clip(start - f(0.5)), clip(follow + f(0.8))
     series = _series(seq, px, scale, hit, lo, hi)
 
     overall = float(np.mean([p["confidence"]["score"] for p in phases]))

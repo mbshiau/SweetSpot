@@ -21,7 +21,7 @@ _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
 # Raise when the fitting changes, so bodies built earlier are rebuilt (they then count as missing).
 FIT_VERSION = 18
-# Seconds of motion kept before the starting position and after the recovery.
+# Seconds of motion kept before the starting position and after the follow-through.
 MARGIN_S = 0.25
 
 

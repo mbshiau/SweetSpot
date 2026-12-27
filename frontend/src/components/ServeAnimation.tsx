@@ -60,13 +60,6 @@ const KEYFRAMES: { t: number; label: string; pose: Pose }[] = [
       lh: [250, 240], rh: [242, 242], lk: [264, 306], rk: [222, 292], la: [272, 372], ra: [200, 330], ball: [640, 60],
     },
   },
-  {
-    t: 1.9, label: 'Recovery',
-    pose: {
-      head: [304, 74], ls: [292, 124], rs: [302, 126], le: [304, 170], lw: [330, 194], re: [318, 172], rw: [336, 196],
-      lh: [276, 230], rh: [288, 232], lk: [272, 300], rk: [292, 300], la: [268, 372], ra: [298, 370], ball: [700, 90],
-    },
-  },
 ]
 
 // The camera films the player's right side, so the right limbs are nearest and the left limbs are partly
@@ -97,7 +90,7 @@ function racket(pose: Pose) {
 for (const k of KEYFRAMES) if (k.label === 'Contact') k.pose.ball = racket(k.pose).head
 
 const SERVE_END = KEYFRAMES[KEYFRAMES.length - 1].t
-const HOLD = 0.6 // pause on the recovery pose
+const HOLD = 0.6 // pause on the follow-through pose
 const RESET = 0.5 // glide back to the start
 const CYCLE = SERVE_END + HOLD + RESET
 const SLOW_MOTION = 0.45

@@ -140,7 +140,7 @@ function nearestFrame(data: Pose3D, frame: number): number {
 export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, layout = 'side', bodies = NO_BODIES }: {
   url: string
   video: RefObject<HTMLVideoElement | null>
-  /** The serve's phases: the 3D view shows the serve from its first phase (starting position) to its last (recovery). */
+  /** The serve's phases: the 3D view shows the serve from its first phase (starting position) to its last (follow-through). */
   phases?: Phase[]
   /** Keep the same object while the comparison is unchanged: a new one rebuilds the scene. */
   compare?: CompareSpec | null
@@ -306,7 +306,7 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
     let shown = -1
     let shownLayout = layoutRef.current
     const pose = (time: number) => {
-      // Only the serve itself, from the starting position to recovery.
+      // Only the serve itself, from the starting position to the follow-through.
       const out = time < serveFrom - 0.5 / data.fps || time > serveTo + 0.5 / data.fps
       if (out !== wasOutside) {
         wasOutside = out
@@ -488,7 +488,7 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
           {outside && phases.length > 0 && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
               <p className="max-w-xs rounded-lg bg-black/60 px-4 py-3 text-center text-sm text-white/80 backdrop-blur">
-                The 3D view covers the serve itself, from the starting position to recovery. Move into the serve to see it.
+                The 3D view covers the serve itself, from the starting position to the follow-through. Move into the serve to see it.
               </p>
             </div>
           )}
