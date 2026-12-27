@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { createMannequin } from '../mannequin'
@@ -133,6 +133,78 @@ function nearestFrame(data: Pose3D, frame: number): number {
   return frame
 }
 
+// MediaPipe eye landmarks: their height above the floor stands in for the player's height (same for both players).
+const EYES = [2, 5]
+// A wider difference than this is more likely a tracking problem than two players' heights.
+const MAX_HEIGHT_RATIO = 1.6
+
+/**
+ * How tall the player stands (m, floor to eyes) in the 3D pose: the median over the frames from the starting
+ * position to the ball toss, when both feet are down. Null when those frames are not tracked.
+ */
+function standingHeight(d: Pose3D, phases: Phase[]): number | null {
+  const frameOf = (key: string) => phases.find((p) => p.key === key)?.frame
+  const from = frameOf('start') ?? phases[0]?.frame
+  if (from === undefined) return null
+  const to = Math.max(from + 1, frameOf('toss') ?? from + Math.round(0.5 * d.fps))
+  const heights: number[] = []
+  for (let i = Math.max(0, from); i <= Math.min(d.frames.length - 1, to); i++) {
+    const f = d.frames[i]
+    if (f) heights.push(d.floor_y - (f[EYES[0]][1] + f[EYES[1]][1]) / 2)
+  }
+  if (!heights.length) return null
+  heights.sort((a, b) => a - b)
+  const h = heights[Math.floor(heights.length / 2)]
+  return h > 0.5 ? h : null
+}
+
+/** How tall a built body stands (m, floor to the top of the head): the median over its first frames. */
+function bodyHeight(body: BodyData): number | null {
+  const n = body.meta.n_vertices
+  const heights: number[] = []
+  // Bodies begin a little before the starting position, standing with the arms down.
+  for (let f = 0; f < Math.min(5, body.meta.n_frames); f++) {
+    let lo = Infinity
+    let hi = -Infinity
+    for (let k = f * n * 3 + 1; k < (f + 1) * n * 3; k += 3) {
+      const y = body.vertices[k]
+      if (y < lo) lo = y
+      if (y > hi) hi = y
+    }
+    heights.push((hi - lo) / 1000)
+  }
+  heights.sort((a, b) => a - b)
+  return heights.length ? heights[Math.floor(heights.length / 2)] : null
+}
+
+// The jump is looked for this close to contact (s).
+const JUMP_WINDOW_S = 0.4
+
+/**
+ * How high a built body gets off the ground around contact (m): the most its lowest point rises above where it
+ * was while standing at the start. Null when the body does not reach contact.
+ */
+function bodyJump(body: BodyData, contactTime: number | undefined): number | null {
+  if (contactTime === undefined) return null
+  const { n_vertices: n, n_frames: frames, first_frame: first, step, fps } = body.meta
+  const lowest = (f: number) => {
+    let lo = Infinity
+    for (let k = f * n * 3 + 1; k < (f + 1) * n * 3; k += 3) if (body.vertices[k] < lo) lo = body.vertices[k]
+    return lo / 1000
+  }
+  const standing = Array.from({ length: Math.min(5, frames) }, (_, f) => lowest(f)).sort((a, b) => a - b)
+  if (!standing.length) return null
+  const floor = standing[Math.floor(standing.length / 2)]
+  let best: number | null = null
+  for (let f = 0; f < frames; f++) {
+    const t = (first + f * step) / fps
+    if (Math.abs(t - contactTime) <= JUMP_WINDOW_S) best = Math.max(best ?? 0, lowest(f) - floor)
+  }
+  return best
+}
+
+const cm = (m: number) => `${Math.round(m * 100)} cm`
+
 /**
  * The player's pose in 3D, following the video's current time. MediaPipe's 3D estimate from a single camera:
  * the shape of the pose is plausible, but depth (toward and away from the camera) is the least certain part.
@@ -162,6 +234,14 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
   useEffect(() => {
     layoutRef.current = layout
   }, [layout])
+  // Show the reference at your height (scaled as a whole, so his angles and proportions stay his own).
+  const [sameHeight, setSameHeight] = useState(true)
+  const sameHeightRef = useRef(sameHeight)
+  useEffect(() => {
+    sameHeightRef.current = sameHeight
+  }, [sameHeight])
+  const [heightRatio, setHeightRatio] = useState<number | null>(null)
+
 
   useEffect(() => {
     let cancelled = false
@@ -200,6 +280,14 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
     }
   }, [bodies, bodyKey])
   const meshes = bodyKey !== '|' && loadedBodies?.key === bodyKey ? loadedBodies : null
+
+  // How high each body gets off the ground around contact (m), where its realistic body is shown.
+  const ownContact = phases.find((p) => p.key === 'contact')?.time
+  const refContact = compare?.refPhases.find((p) => p.key === 'contact')?.time
+  const jumps = useMemo(() => ({
+    own: meshes?.own ? bodyJump(meshes.own, ownContact) : null,
+    ref: meshes?.ref ? bodyJump(meshes.ref, refContact) : null,
+  }), [meshes, ownContact, refContact])
 
   const current = compare && refState?.url === compare.url ? refState : null
   const reference = current?.data ?? null
@@ -279,6 +367,16 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
         }
       }
     }
+    // Your standing height over his: the reference is scaled by this, about the floor under his hips. Measured
+    // on the realistic bodies where both are shown (their size is fitted), else on the tracked joints.
+    const bothBodies = meshes?.own && meshes?.ref
+    const ownHeight = bothBodies ? bodyHeight(meshes.own!) : compare ? standingHeight(data, compare.ownPhases) : null
+    const refHeight = bothBodies ? bodyHeight(meshes.ref!)
+      : reference && compare ? standingHeight(reference, compare.refPhases) : null
+    const ratio = ownHeight && refHeight ? ownHeight / refHeight : null
+    const heightScale = ratio && ratio < MAX_HEIGHT_RATIO && ratio > 1 / MAX_HEIGHT_RATIO ? ratio : 1
+    setHeightRatio(heightScale === 1 ? null : heightScale)
+    const scaleAbout = new THREE.Matrix4()
 
     // Line the reference up with you by the motion itself (falling back to the phases where that is not possible).
     const motion = reference && compare
@@ -290,8 +388,10 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
     const times = phaseTimes ? phaseTimes.split(',').map(Number) : []
     const serveFrom = times.length ? Math.min(...times) : -Infinity
     const serveTo = times.length ? Math.max(...times) : Infinity
-    let wasOutside = false
-    let wasEnded = false
+    // Unknown until the first frame is shown: a scene rebuilt (when the bodies arrive, say) sets both from its own
+    // first frame rather than keep what the scene before it showed.
+    let wasOutside: boolean | null = null
+    let wasEnded: boolean | null = null
     // How far the reference's serve goes: its last phase, or further where its body was built further (up to
     // the end of its clip or a camera cut).
     const refEnd = (() => {
@@ -302,6 +402,21 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
       if (last === null) return bodyEnd
       return bodyEnd === null ? last : Math.max(last, bodyEnd)
     })()
+    // Both serves end together: after the last phase both have, the rest of the reference's clip is played over
+    // the rest of yours (a little faster or slower than real time), so he reaches his last pose as you reach yours
+    // rather than standing still or being cut off.
+    // (The last shared phase before your end: when it is your last phase too, his clip would otherwise stop there.)
+    const lastShared = compare
+      ? [...compare.ownPhases]
+        .sort((a, b) => b.time - a.time)
+        .find((p) => p.time < serveTo - 0.5 / data.fps && compare.refPhases.some((q) => q.key === p.key))
+      : undefined
+    const refLast = lastShared && compare?.refPhases.find((q) => q.key === lastShared.key)?.time
+    const toEnd = (t: number, matched: number) => {
+      if (!lastShared || refLast === undefined || refEnd === null || !Number.isFinite(serveTo)) return matched
+      if (t <= lastShared.time || serveTo <= lastShared.time || refEnd <= refLast) return matched
+      return refLast + ((t - lastShared.time) / (serveTo - lastShared.time)) * (refEnd - refLast)
+    }
 
     let shown = -1
     let shownLayout = layoutRef.current
@@ -332,7 +447,7 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
         follow.set(hips.x, 0, hips.z)
       }
       if (refFigure && reference && compare && align) {
-        const matched = motion ? motion(time) : alignTime(time, compare.ownPhases, compare.refPhases)
+        const matched = toEnd(time, motion ? motion(time) : alignTime(time, compare.ownPhases, compare.refPhases))
         const refTimes = compare.refPhases.map((p) => p.time)
         const inRefServe = !refTimes.length || matched >= Math.min(...refTimes) - 0.5 / reference.fps
         // A pro clip often ends soon after contact (the camera cuts away), before your serve does: then his last
@@ -361,6 +476,15 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
             : new THREE.Vector3()
           shift.y = align.from.y - align.to.y
           pts.forEach((q) => q.add(shift))
+          // At your height: scaled about the floor under his hips, so his feet stay on the floor and a jump
+          // shows in proportion to his height.
+          const s = sameHeightRef.current ? heightScale : 1
+          const anchor = hipCentre(pts).setY(floorY)
+          if (s !== 1) pts.forEach((q) => q.sub(anchor).multiplyScalar(s).add(anchor))
+          scaleAbout
+            .makeTranslation(anchor.x, anchor.y, anchor.z)
+            .multiply(new THREE.Matrix4().makeScale(s, s, s))
+            .multiply(new THREE.Matrix4().makeTranslation(-anchor.x, -anchor.y, -anchor.z))
           // The same placement as one matrix for the body mesh: mirror, then turn about the start position,
           // then move onto the player.
           const offset = align.to.clone().add(new THREE.Vector3(0, align.lift, 0)).add(shift)
@@ -369,6 +493,7 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
             .multiply(new THREE.Matrix4().makeRotationY(align.turn))
             .multiply(new THREE.Matrix4().makeTranslation(-align.from.x, -align.from.y, -align.from.z))
             .multiply(new THREE.Matrix4().makeScale(compare.mirror ? -1 : 1, 1, 1))
+            .premultiply(scaleAbout)
           const refMeshShown = !!refMesh?.setFrame(refFrame, refMatrix)
           refFigure.group.visible = !refMeshShown
           if (!refMeshShown) refFigure.update(pts, rk.map(() => 1))
@@ -464,6 +589,15 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
       {data && (
         <>
           <div className="absolute bottom-7 right-3 flex gap-1 rounded-md bg-black/50 p-1 backdrop-blur">
+            {compare && reference && heightRatio && (
+              <button
+                onClick={() => setSameHeight((v) => !v)}
+                title={`Scale ${compare.name} to your standing height (×${heightRatio.toFixed(2)}). His angles stay the same; his jump shows in proportion to his height.`}
+                className={`mr-1 rounded px-2 py-0.5 text-xs ${sameHeight ? 'bg-white/90 text-neutral-900' : 'text-white/80 hover:bg-white/15 hover:text-white'}`}
+              >
+                Same height
+              </button>
+            )}
             {(Object.keys(VIEWS) as View[]).map((v) => (
               <button
                 key={v}
@@ -476,12 +610,19 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
           </div>
           {compare && (
             <div className="pointer-events-none absolute left-3 top-11 space-y-1 rounded-md bg-black/50 px-2.5 py-1.5 text-xs text-white backdrop-blur">
-              <div className="flex items-center gap-2"><span className="size-2.5 rounded-full" style={{ background: PLAYER }} />You</div>
+              <div className="flex items-center gap-2">
+                <span className="size-2.5 rounded-full" style={{ background: PLAYER }} />You
+                {jumps.own !== null && <span className="text-white/60">· {cm(jumps.own)} off the ground</span>}
+              </div>
               <div className="flex items-center gap-2">
                 <span className="size-2.5 rounded-full" style={{ background: GOLD, boxShadow: `0 0 6px ${GOLD}` }} />
                 {reference ? compare.name : refError ?? 'Loading…'}
                 {reference && refEnded && <span className="text-white/50">(clip ended: last pose held)</span>}
                 {compare.mirror && <span className="text-white/60">(mirrored)</span>}
+                {reference && heightRatio && sameHeight && <span className="text-white/60">(at your height)</span>}
+                {reference && jumps.ref !== null && (
+                  <span className="text-white/60">· {cm(jumps.ref * (sameHeight && heightRatio ? heightRatio : 1))} off the ground</span>
+                )}
               </div>
             </div>
           )}

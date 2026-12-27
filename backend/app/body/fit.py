@@ -46,6 +46,8 @@ SMOOTH_WEIGHT[[0, 1, 2, 3]] = 15.0  # pelvis and lower spine: the body's centre 
 # The legs are smoothed lightly here: heavy smoothing of the feet during the fit straightens the knees. The
 # feet are steadied after the fit instead (FOOT_JOINTS).
 FOOT_JOINTS = [7, 8, 10, 11]  # ankles and feet
+# How quickly the feet's extra smoothing lets go as they speed up (the one-euro filter's beta, per m/s).
+FOOT_SMOOTH_BETA = 2.0
 # Knee bend is matched as an angle as well as by the joint positions: positions alone let the fit straighten a
 # deep knee bend (the hip, knee and ankle points of MediaPipe and SMPL do not sit at quite the same places).
 KNEES = [((23, 25, 27), (1, 4, 7)), ((24, 26, 28), (2, 5, 8))]  # (MediaPipe hip, knee, ankle), (SMPL ...)
@@ -64,7 +66,8 @@ ARM_JOINTS = [16, 17, 18, 19, 20, 21, 22, 23]
 # reach noisy points (MediaPipe's foot points especially). Joints not listed are free.
 JOINT_LIMITS = {
     4: ((-5, 155), (-8, 8), (-8, 8)), 5: ((-5, 155), (-8, 8), (-8, 8)),  # knees: fold about x
-    7: ((-60, 30), (-20, 20), (-20, 20)), 8: ((-60, 30), (-20, 20), (-20, 20)),  # ankles
+    # ankles: +x points the toes (about 50° at most), -x lifts them (about 25°)
+    7: ((-25, 50), (-20, 20), (-20, 20)), 8: ((-25, 50), (-20, 20), (-20, 20)),
     10: ((-35, 35), (-5, 5), (-5, 5)), 11: ((-35, 35), (-5, 5), (-5, 5)),  # toes
     18: ((-90, 90), (-155, 5), (-15, 15)), 19: ((-90, 90), (-5, 155), (-15, 15)),  # elbows: fold about y; x twists
     20: ((-60, 60), (-30, 30), (-70, 70)), 21: ((-60, 60), (-30, 30), (-70, 70)),  # wrists
@@ -260,10 +263,12 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
     lift = np.zeros((n, 2)) if foot_lift is None else np.nan_to_num(np.asarray(foot_lift, dtype=float)[:n])
     lift = _gaussian_smooth(lift, 0.05 * fps)
     sole_height = np.stack([pos[:, list(lms), 1].min(axis=1) - floor_here for _, lms in SOLES.values()], axis=1)
-    # The 3D pose keeps the hips at one height, so a jump shows only as feet that must be off the ground. Where
-    # both feet must be higher than the 3D pose puts them, the whole body rises by what the lower one needs: a
-    # jump, rather than legs folded up to reach.
-    rise = np.clip((np.maximum(lift, 0) - sole_height).min(axis=1), 0, None)
+    # The 3D pose keeps the hips at one height, so a jump shows only as feet that must be off the ground. The whole
+    # body rises until its lower foot is as high as the lower foot is in the video: a jump, rather than legs folded
+    # up to reach. Lower foot against lower foot: in a serve the back leg kicks up behind (its foot is high in the
+    # 3D pose and the video alike), and the height of the body is set by the front foot, which leaves the ground
+    # last and lands first.
+    rise = np.clip(np.maximum(lift, 0).min(axis=1) - sole_height.min(axis=1), 0, None)
     rise = _gaussian_smooth(rise[:, None], 0.05 * fps)[:, 0]
     pos[:, :, 1] += rise[:, None]
     sole_height = sole_height + rise[:, None]
@@ -414,10 +419,12 @@ def fit(model: SMPL, frames: list, iterations: int = 300,
             vertices.append(v)
         vertices = torch.cat(vertices).numpy().astype(np.float32)
     vertices = _one_euro(vertices, fps)
-    # The feet more strongly, so they plant and lift without snapping; blended by how much each vertex moves
-    # with the feet, so there is no seam at the ankle.
+    # The feet more strongly while they are slow, so they plant and lift without snapping; blended by how much each
+    # vertex moves with the feet, so there is no seam at the ankle. A fast foot (a leg kicking back after contact)
+    # is hardly smoothed: held back, it would trail the leg and drag the lower shin into a curve.
     foot = model.weights[:, FOOT_JOINTS].sum(dim=1).numpy()[None, :, None]
-    vertices = (vertices * (1 - foot) + _one_euro(vertices, fps, min_cutoff=0.5, beta=0.15) * foot).astype(np.float32)
+    vertices = (vertices * (1 - foot) + _one_euro(vertices, fps, min_cutoff=0.5, beta=FOOT_SMOOTH_BETA) * foot
+                ).astype(np.float32)
     if floor is not None:
         vertices[:, :, 1] += floor - floor_here
     return {"vertices": vertices, "betas": betas.numpy(), "error_cm": float(err.median() * 100),

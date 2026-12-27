@@ -20,7 +20,7 @@ _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="body")
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
 # Raise when the fitting changes, so bodies built earlier are rebuilt (they then count as missing).
-FIT_VERSION = 18
+FIT_VERSION = 20
 # Seconds of motion kept before the starting position and after the follow-through.
 MARGIN_S = 0.25
 

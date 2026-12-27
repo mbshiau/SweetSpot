@@ -139,6 +139,8 @@ export type BodyMeta = {
   n_vertices: number
   /** Median distance between the body's joints and the tracked joints. */
   error_cm: number
+  /** The fitting it was built with (raised when the fitting changes). */
+  version?: number
   /** Built from joint rotations read from the video with HMR 2.0. */
   hmr?: boolean
 }
@@ -223,6 +225,8 @@ function withoutRecovery<T extends { result: { serves: ServeResult[] } | null }>
   return { ...item, result: { ...item.result, serves } }
 }
 
+const bodyVersion = (meta: BodyMeta) => `?v=${meta.version ?? 0}${meta.hmr ? '-hmr' : ''}`
+
 export const api = {
   listAnalyses: () => request<AnalysisSummary[]>('/api/analyses'),
   getAnalysis: (id: string) => request<Analysis>(`/api/analyses/${id}`).then(withoutRecovery),
@@ -242,10 +246,12 @@ export const api = {
   getBody: (id: string, serve: number) => request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`),
   buildBody: (id: string, serve: number) =>
     request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`, { method: 'POST' }),
-  // A body improved with HMR 2.0 gets its own address, so the browser loads it rather than the earlier one.
-  bodyDataUrl: (id: string, serve: number, hmr = false) => `/api/analyses/${id}/serves/${serve}/body.bin${hmr ? '?hmr=1' : ''}`,
+  // A body rebuilt with a newer fit, or improved with HMR 2.0, gets its own address, so the browser loads it
+  // rather than an earlier one it kept.
+  bodyDataUrl: (id: string, serve: number, meta: BodyMeta) => `/api/analyses/${id}/serves/${serve}/body.bin${bodyVersion(meta)}`,
   getReferenceBody: (id: string, serve: number) => request<BodyStatus>(`/api/references/${id}/serves/${serve}/body`),
-  referenceBodyDataUrl: (id: string, serve: number) => `/api/references/${id}/serves/${serve}/body.bin`,
+  referenceBodyDataUrl: (id: string, serve: number, meta: BodyMeta) =>
+    `/api/references/${id}/serves/${serve}/body.bin${bodyVersion(meta)}`,
   listReferences: () => request<Reference[]>('/api/references'),
   getReference: (id: string) => request<ReferenceDetail>(`/api/references/${id}`).then(withoutRecovery),
   referencePose3dUrl: (id: string) => `/api/references/${id}/pose3d`,

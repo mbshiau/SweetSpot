@@ -227,7 +227,10 @@ def _reference_body_dir(ref_id: str, session: Session) -> Path:
 def _body_file(folder: Path, number: int) -> FileResponse:
     if body.meta(folder, number) is None:
         raise HTTPException(404, "No body has been built for this serve.")
-    return FileResponse(body.files(folder, number)[1], media_type="application/octet-stream")
+    # Bodies are rebuilt in place (a newer fit, HMR): the browser must check for a newer one each time (a quick
+    # "not modified" when there is none) rather than keep showing the one it has.
+    return FileResponse(body.files(folder, number)[1], media_type="application/octet-stream",
+                        headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/references", response_model=list[ReferenceOut])

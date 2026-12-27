@@ -78,8 +78,8 @@ export function useBody(analysisId: string, serve: ServeResult | null, refId: st
   const ownMeta = ownStatus?.status === 'ready' ? ownStatus.meta : undefined
   const refMeta = refStatus?.status === 'ready' ? refStatus.meta : undefined
   const sources = useMemo<{ own: BodySource | null; ref: BodySource | null }>(() => ({
-    own: ownMeta && serve ? { url: api.bodyDataUrl(analysisId, serve.number, !!ownMeta.hmr), meta: ownMeta } : null,
-    ref: refMeta && refId && refServe ? { url: api.referenceBodyDataUrl(refId, refServe.number), meta: refMeta } : null,
+    own: ownMeta && serve ? { url: api.bodyDataUrl(analysisId, serve.number, ownMeta), meta: ownMeta } : null,
+    ref: refMeta && refId && refServe ? { url: api.referenceBodyDataUrl(refId, refServe.number, refMeta), meta: refMeta } : null,
   }), [ownMeta, refMeta, analysisId, serve, refId, refServe])
 
   return { available, own: ownStatus, ref: refStatus, build, error, sources }
