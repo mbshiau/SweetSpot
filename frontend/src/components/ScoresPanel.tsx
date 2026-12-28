@@ -3,10 +3,22 @@ import { api, type ScoreCategory, type Scores, type ServeResult } from '../api'
 import { formatTime } from '../format'
 import { Card, ConfidenceBadge } from './ui'
 
-/** Colour for a 0-100 score: green from 75, amber from 45, red below. */
-const tone = (score: number) => (score >= 75 ? 'high' : score >= 45 ? 'moderate' : 'low')
-const BAR = { high: 'bg-high', moderate: 'bg-moderate', low: 'bg-low' }
-const TEXT = { high: 'text-high', moderate: 'text-moderate', low: 'text-low' }
+/** The score scale's colour steps: below the first score it is red, above the last green. */
+const STEPS: [number, string][] = [
+  [35, 'var(--color-low)'],
+  [58, 'var(--color-score-mid)'],
+  [72, 'var(--color-score-lime)'],
+  [85, 'var(--color-high)'],
+]
+
+/** Colour for a 0-100 score, blended between the steps in OKLCH so the colours between stay bright. */
+function scoreColour(score: number): string {
+  if (score <= STEPS[0][0]) return STEPS[0][1]
+  const i = STEPS.findIndex(([at]) => score < at)
+  if (i === -1) return STEPS[STEPS.length - 1][1]
+  const [[a, from], [b, to]] = [STEPS[i - 1], STEPS[i]]
+  return `color-mix(in oklch, ${to} ${Math.round(((score - a) / (b - a)) * 100)}%, ${from})`
+}
 
 const format = (value: number, unit: string) => (unit === '°' ? `${value.toFixed(0)}°` : `${value.toFixed(2)} ${unit}`)
 
@@ -49,7 +61,7 @@ export function ScoresPanel({ analysisId, serve, bodyKey, onSeek }: {
         <span className="flex items-baseline gap-3">
           Technique
           {data.overall !== null && (
-            <span className={`text-base tabular-nums ${TEXT[tone(data.overall)]}`}>
+            <span className="text-base tabular-nums" style={{ color: scoreColour(data.overall) }}>
               {data.overall}
               <span className="text-xs font-normal text-muted"> / 100</span>
             </span>
@@ -70,12 +82,7 @@ export function ScoresPanel({ analysisId, serve, bodyKey, onSeek }: {
           />
         ))}
       </ul>
-      <p className="mt-4 text-xs text-muted">
-        Measured on your 3D body, so the camera angle doesn't matter, and compared with the middle of{' '}
-        {data.reference.name}'s {data.reference.serves} serves. Ranges, tilt and drive score the share of his you reach;
-        where your hand meets the ball loses points by distance from his.
-        {data.source === 'pose' && ' Measured on the 3D pose: approximate.'}
-      </p>
+
     </Card>
   )
 }
@@ -101,9 +108,14 @@ function CategoryRow({ category: c, refName, open, onToggle, onSeek }: {
           {c.confidence && c.confidence !== 'high' && <span className="ml-2 align-middle"><ConfidenceBadge level={c.confidence} short /></span>}
         </span>
         <span className="h-1.5 overflow-hidden rounded-full bg-fg/5">
-          {c.score !== null && <span className={`block h-full rounded-full ${BAR[tone(c.score)]}`} style={{ width: `${c.score}%` }} />}
+          {c.score !== null && (
+            <span className="block h-full rounded-full" style={{ width: `${c.score}%`, background: scoreColour(c.score) }} />
+          )}
         </span>
-        <span className={`text-right text-base font-semibold tabular-nums ${c.score === null ? 'text-muted' : TEXT[tone(c.score)]}`}>
+        <span
+          className={`text-right text-base font-semibold tabular-nums ${c.score === null ? 'text-muted' : ''}`}
+          style={c.score === null ? undefined : { color: scoreColour(c.score) }}
+        >
           {c.score ?? '–'}
         </span>
         <svg viewBox="0 0 16 16" className={`size-4 text-muted transition-transform ${open ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" strokeWidth={1.75}>

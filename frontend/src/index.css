@@ -16,6 +16,10 @@
   --color-high: #7ddc6a;
   --color-moderate: #f2b544;
   --color-low: #f06a5d;
+  /* Steps of the score scale between low and high (red, orange, yellow-green, green): blending straight from orange
+     to green would pass through a dark, olive yellow. */
+  --color-score-mid: #f59a3c;
+  --color-score-lime: #b8e04a;
   --color-ai: #9b8cff;
   --color-chart-2: #5fb4ff;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -41,6 +45,8 @@
   --color-high: #2e8a22;
   --color-moderate: #a66700;
   --color-low: #c8372b;
+  --color-score-mid: #e57a14;
+  --color-score-lime: #6fa81a;
   --color-ai: #5b45d6;
   --color-chart-2: #1f7fd1;
 }

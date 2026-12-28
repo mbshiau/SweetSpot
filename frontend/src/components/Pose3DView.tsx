@@ -209,7 +209,7 @@ const cm = (m: number) => `${Math.round(m * 100)} cm`
  * The player's pose in 3D, following the video's current time. MediaPipe's 3D estimate from a single camera:
  * the shape of the pose is plausible, but depth (toward and away from the camera) is the least certain part.
  */
-export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, layout = 'side', bodies = NO_BODIES }: {
+export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, layout = 'side', bodies = NO_BODIES, bodyNote = null }: {
   url: string
   video: RefObject<HTMLVideoElement | null>
   /** The serve's phases: the 3D view shows the serve from its first phase (starting position) to its last (follow-through). */
@@ -219,6 +219,8 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
   layout?: CompareLayout
   /** Realistic bodies for your serve and the reference serve, where built; elsewhere the simple figure shows. */
   bodies?: { own: BodySource | null; ref: BodySource | null }
+  /** What is happening to the player's realistic body while it is not final: being built or improved. */
+  bodyNote?: string | null
 }) {
   const mountRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<(view: View) => void>(() => {})
@@ -632,6 +634,12 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
                 The 3D view covers the serve itself, from the starting position to the follow-through. Move into the serve to see it.
               </p>
             </div>
+          )}
+          {bodyNote && (
+            <p className="pointer-events-none absolute bottom-8 left-3 flex items-center gap-2 rounded-full bg-black/50 px-3 py-1 text-[11px] text-white/80 backdrop-blur">
+              <span className="size-1.5 animate-pulse rounded-full bg-accent" />
+              {bodyNote}
+            </p>
           )}
           <p className="pointer-events-none absolute bottom-2 left-3 right-3 text-[11px] text-muted">
             Drag to rotate, scroll to zoom. 3D estimated from one camera: depth is approximate.

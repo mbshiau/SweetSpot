@@ -41,6 +41,8 @@ type Props = {
   /** Changes when the user picks a reference: opens the 3D view next to the video. */
   compareRequest?: number
   bodies?: { own: BodySource | null; ref: BodySource | null }
+  /** Shown in the 3D view while the player's body is being built or improved. */
+  bodyNote?: string | null
   ref?: Ref<PlayerHandle>
 }
 
@@ -51,7 +53,7 @@ type VideoWithFrameCallback = HTMLVideoElement & {
   cancelVideoFrameCallback?: (handle: number) => void
 }
 
-export function VideoPlayer({ src, pose, phases, window: serveWindow, focus = null, onClearFocus, highlight = [], onTimeChange, pose3dUrl, compare = null, compareRequest = 0, bodies, ref }: Props) {
+export function VideoPlayer({ src, pose, phases, window: serveWindow, focus = null, onClearFocus, highlight = [], onTimeChange, pose3dUrl, compare = null, compareRequest = 0, bodies, bodyNote = null, ref }: Props) {
   const videoRef = useRef<VideoWithFrameCallback>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -256,7 +258,7 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, focus = nu
         {pose3dUrl && mode !== 'video' && (
           <div className="absolute inset-0 z-10">
             <Suspense fallback={<div className="p-6 text-sm text-muted">Loading 3D view…</div>}>
-              <Pose3DView url={pose3dUrl} video={videoRef} phases={phases} compare={compare} bodies={bodies} layout={mode === 'overlay' ? 'overlay' : 'side'} />
+              <Pose3DView url={pose3dUrl} video={videoRef} phases={phases} compare={compare} bodies={bodies} bodyNote={bodyNote} layout={mode === 'overlay' ? 'overlay' : 'side'} />
             </Suspense>
             {showPhase && (
               <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/70 px-2.5 py-1 text-xs font-semibold text-accent backdrop-blur">

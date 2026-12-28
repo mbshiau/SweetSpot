@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, STAGE_LABELS, type Analysis, type PoseData, type ServeResult } from '../api'
+import { api, STAGE_LABELS, type Analysis, type BodyStatus, type PoseData, type ServeResult } from '../api'
 import { MotionChart, PhaseStrip, QualityFlag } from '../components/AnalysisPanels'
 import { Card, ProgressBar } from '../components/ui'
 import { ScoresPanel } from '../components/ScoresPanel'
@@ -9,7 +9,6 @@ import { VideoPlayer, type PlayerHandle } from '../components/VideoPlayer'
 import { ComparePanel, ReferenceControl } from '../components/ComparePanel'
 import { useComparison } from '../useComparison'
 import { useBody } from '../useBody'
-import { BodyPanel } from '../components/BodyPanel'
 
 // Landmark indices of each arm, for highlighting the hitting arm in the overlay.
 const ARM = { right: [12, 14, 16], left: [11, 13, 15] }
@@ -163,6 +162,7 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
           compare={comparison.spec}
           compareRequest={comparison.picked}
           bodies={body.sources}
+          bodyNote={bodyNote(body.own)}
         />
         {result.serves.length > 1 && (
           <ServeCards
@@ -204,10 +204,20 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
       )}
 
       {/* AI coaching feedback (components/FeedbackPanel.tsx) is built but switched off for now. */}
-      {serve && <BodyPanel serve={serve} body={body} refName={comparison.spec ? comparison.reference?.name ?? null : null} />}
       {serve && <ComparePanel analysis={analysis} serve={serve} comparison={comparison} />}
     </div>
   )
+}
+
+/** What is happening to the player's realistic body, for the 3D view; nothing once it is final. */
+function bodyNote(status: BodyStatus | null): string | null {
+  if (!status) return null
+  if (status.status === 'queued' || status.status === 'running') {
+    return `Building your 3D body… ${Math.round((status.progress ?? 0) * 100)}%`
+  }
+  if (status.status === 'ready' && status.improving) return 'Refining your 3D body from the video (HMR 2.0)… it updates by itself'
+  if (status.status === 'failed') return 'Your 3D body could not be built: showing the simple figure'
+  return null
 }
 
 /** One card per serve in the video, each showing its contact frame; picking one plays that serve. */
