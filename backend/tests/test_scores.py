@@ -1,0 +1,84 @@
+import numpy as np
+import pytest
+
+from app import pro_library
+from app.body import service
+from app.coaching import scores, technique
+
+needs_body_model = pytest.mark.skipif(not service.available(), reason="the SMPL body model is not installed")
+
+
+def test_more_is_better_measures_score_the_share_of_the_pros_value():
+    m = scores.Measure("elbow", "", "°", "more", 15)
+    assert scores.score_measure(45, 74, m) == 61
+    assert scores.score_measure(90, 74, m) == 100
+    assert scores.score_measure(-5, 74, m) == 0
+
+
+def test_position_measures_score_by_distance_from_the_pro_in_units():
+    m = scores.Measure("contact", "", "TL", "match", 0.3)
+    assert scores.score_measure(0.2, 0.2, m) == 100
+    assert scores.score_measure(0.5, 0.2, m) == 75
+    assert scores.score_measure(-0.1, 0.2, m) == 75
+    assert scores.score_measure(0.8, 0.2, m) == 32
+
+
+def _synthetic_serve() -> technique.Joints:
+    """A right-handed server facing +z, y up: the shoulders turn 90° from side-on to square, the hitting shoulder
+    rises 40°, the elbow opens from 80° to 170° and the front knee from 110° to 175°, all by contact at t = 1."""
+    t = np.linspace(0, 1.3, 40)
+    k = np.clip(t / 1.0, 0, 1)
+    n = len(t)
+    hips = np.zeros((n, 3))
+    yaw = np.radians(90 * (1 - k))  # 90° turned away, to square at contact
+    tilt = np.radians(40 * k)
+    half = 0.2
+    across = np.stack([np.cos(yaw) * np.cos(tilt), np.sin(tilt), np.sin(yaw) * np.cos(tilt)], -1)
+    mid = np.array([0, 0.5, 0])
+    rs, ls = mid + half * across, mid - half * across
+    up = np.array([0, 1.0, 0])
+    elbow_angle = np.radians(80 + 90 * k)
+    re = rs + 0.3 * up
+    # The forearm turns from bent to straight in the plane of the upper arm and forward (+z).
+    rw = re + 0.3 * np.stack([np.zeros(n), -np.cos(elbow_angle), np.sin(elbow_angle)], -1)
+    # After contact the hand travels forward (+z), and the hips move forward through the serve.
+    rw[t > 1.0] += np.outer(t[t > 1.0] - 1.0, [0, 0, 2.0])
+    knee_angle = np.radians(110 + 65 * np.clip((t - 0.3) / 0.7, 0, 1))
+    lh, rh = hips + [-0.1, 0, 0], hips + [0.1, 0, 0]
+    lk = lh + [0, -0.45, 0]
+    la = lk + 0.45 * np.stack([np.zeros(n), np.cos(knee_angle), np.sin(knee_angle)], -1) * [1, 1, 1]
+    rk, ra = rh + [0, -0.45, 0], rh + [0, -0.9, 0]
+    at = {"rs": rs, "ls": ls, "re": re, "rw": rw, "le": ls + [0, -0.3, 0], "lw": ls + [0, -0.6, 0],
+          "lh": lh, "rh": rh, "lk": lk, "la": la, "rk": rk, "ra": ra}
+    return technique.Joints(t, at, up, "pose")
+
+
+def test_the_six_measures_read_the_movement_they_describe():
+    m = technique.measure(_synthetic_serve(), {"trophy": 0.5, "contact": 1.0}, "right")
+    assert m["shoulder_tilt_contact"]["value"] == pytest.approx(40, abs=2)
+    assert m["elbow_extension_range"]["value"] == pytest.approx(90, abs=3)
+    assert m["body_turn_range"]["value"] == pytest.approx(90, abs=3)
+    assert m["bend_and_snap_range"]["value"] == pytest.approx(65, abs=3)
+    assert m["contact_forward"]["value"] > 0
+    assert "upward_drive" not in m  # the 3D pose is centred on the hips
+
+
+@needs_body_model
+def test_scores_wait_for_the_fitted_body(tmp_path):
+    pro, folder, serve = scores._pro_serves()[0]
+    assert scores.score_serve(serve, pro["result"], tmp_path, folder / "pose3d.json", None) == {"pending": True}
+
+
+@needs_body_model
+def test_the_pros_own_serves_score_close_to_full_marks():
+    for pro, folder, serve in scores._pro_serves():
+        result = scores.score_serve(serve, pro["result"], folder / "body", folder / "pose3d.json",
+                                    service.meta(folder / "body", serve["number"]))
+        assert result["source"] == "body"
+        assert [c["key"] for c in result["categories"]] == [c.key for c in scores.CATEGORIES]
+        assert all(c["score"] is not None and c["how"] and c["improve"] for c in result["categories"])
+        assert result["overall"] >= 75, (pro["name"], serve["number"], result["overall"])
+
+
+def test_the_reference_player_has_clips_in_the_library():
+    assert any(p["name"] == scores.REFERENCE_PLAYER for p in pro_library.all_pros())

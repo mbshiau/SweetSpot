@@ -29,8 +29,6 @@ type Props = {
   pose: PoseData | null
   phases: Phase[]
   window?: [number, number] | null
-  /** A user-selected segment to mark on the timeline; either end may still be unset. */
-  selection?: [number | null, number | null]
   /** A metric to explain on the video: drawn on the frame(s) it was measured on. */
   focus?: Metric | null
   onClearFocus?: () => void
@@ -53,7 +51,7 @@ type VideoWithFrameCallback = HTMLVideoElement & {
   cancelVideoFrameCallback?: (handle: number) => void
 }
 
-export function VideoPlayer({ src, pose, phases, window: serveWindow, selection, focus = null, onClearFocus, highlight = [], onTimeChange, pose3dUrl, compare = null, compareRequest = 0, bodies, ref }: Props) {
+export function VideoPlayer({ src, pose, phases, window: serveWindow, focus = null, onClearFocus, highlight = [], onTimeChange, pose3dUrl, compare = null, compareRequest = 0, bodies, ref }: Props) {
   const videoRef = useRef<VideoWithFrameCallback>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -293,7 +291,6 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
           time={time}
           phases={phases}
           window={serveWindow}
-          selection={selection}
           span={focus?.geometry?.kind === 'duration' && pose ? [pose.times[focus.geometry.from_frame], pose.times[focus.geometry.to_frame]] : null}
           onSeek={seek}
         />
@@ -349,13 +346,12 @@ export function VideoPlayer({ src, pose, phases, window: serveWindow, selection,
   )
 }
 
-function Timeline({ range, time, phases, window: serveWindow, selection, span, onSeek }: {
+function Timeline({ range, time, phases, window: serveWindow, span, onSeek }: {
   /** The stretch of the video the timeline spans (s). */
   range: [number, number]
   time: number
   phases: Phase[]
   window?: [number, number] | null
-  selection?: [number | null, number | null]
   span?: [number, number] | null
   onSeek: (t: number) => void
 }) {
@@ -365,7 +361,6 @@ function Timeline({ range, time, phases, window: serveWindow, selection, span, o
   const pct = (t: number) => (duration > 0 ? `${((Math.max(from, Math.min(to, t)) - from) / duration) * 100}%` : '0%')
   const width = (a: number, b: number) =>
     duration > 0 ? `${(Math.max(0, Math.min(to, b) - Math.max(from, a)) / duration) * 100}%` : '0%'
-  const [selStart, selEnd] = selection ?? [null, null]
   return (
     <div
       className="relative h-8 cursor-pointer select-none"
@@ -382,22 +377,6 @@ function Timeline({ range, time, phases, window: serveWindow, selection, span, o
           title="Measured duration"
         />
       )}
-      {duration > 0 && selStart !== null && selEnd !== null && selEnd > selStart && (
-        <div
-          className="pointer-events-none absolute inset-y-0 rounded-sm border-x-2 border-chart-2 bg-chart-2/15"
-          style={{ left: pct(selStart), width: width(selStart, selEnd) }}
-          title="Selected segment"
-        />
-      )}
-      {duration > 0 &&
-        [selStart, selEnd].map(
-          (t, i) =>
-            t !== null &&
-            inside(t) &&
-            !(selStart !== null && selEnd !== null && selEnd > selStart) && (
-              <div key={i} className="pointer-events-none absolute inset-y-0 w-0.5 bg-chart-2" style={{ left: pct(t) }} />
-            ),
-        )}
       {serveWindow && duration > 0 && (
         <div
           className="absolute top-1/2 h-1 -translate-y-1/2 rounded-full bg-accent/30"

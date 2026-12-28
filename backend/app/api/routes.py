@@ -11,6 +11,7 @@ from app.body import hmr
 from app.body import service as body
 from app.config import get_settings
 from app.db import get_session
+from app.coaching import scores
 from app.coaching import service as coaching
 from app.models import Analysis, Feedback, Reference, Video
 from app.pipeline.video import VideoError, probe
@@ -183,6 +184,19 @@ def get_body(analysis_id: str, number: int, session: Session = Depends(get_sessi
     hmr.enqueue(key, storage.normalized_path(analysis.video.id), storage.pose_path(analysis.id),
                 storage.pose3d_path(analysis.id), serve, storage.body_dir(analysis.id))
     return {**body.status(key, storage.body_dir(analysis.id), number), "improving": hmr.improving(key)}
+
+
+@router.get("/analyses/{analysis_id}/serves/{number}/scores")
+def get_scores(analysis_id: str, number: int, session: Session = Depends(get_session)) -> dict:
+    """The serve's technique scored, part by part, against Carlos Alcaraz (see app.coaching.scores)."""
+    analysis = _get(session, analysis_id)
+    serve = _serve(analysis, number)
+    folder = storage.body_dir(analysis.id)
+    result = scores.score_serve(serve, analysis.result, folder, storage.pose3d_path(analysis.id),
+                                body.meta(folder, number))
+    if result is None:
+        raise HTTPException(404, "This serve could not be measured in 3D, or there is no reference to score against.")
+    return result
 
 
 @router.post("/analyses/{analysis_id}/serves/{number}/body", status_code=202)

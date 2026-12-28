@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, STAGE_LABELS, type Analysis, type Metric, type PoseData, type ServeResult } from '../api'
-import { MetricsPanel, MotionChart, PhaseStrip, QualityPanel } from '../components/AnalysisPanels'
-import { Badge, Card, ConfidenceBadge, ProgressBar } from '../components/ui'
+import { api, STAGE_LABELS, type Analysis, type PoseData, type ServeResult } from '../api'
+import { MotionChart, PhaseStrip, QualityFlag } from '../components/AnalysisPanels'
+import { Card, ProgressBar } from '../components/ui'
+import { ScoresPanel } from '../components/ScoresPanel'
 import { buttonPrimary, buttonSecondary, formatTime } from '../format'
 import { VideoPlayer, type PlayerHandle } from '../components/VideoPlayer'
 import { ComparePanel, ReferenceControl } from '../components/ComparePanel'
@@ -113,18 +114,8 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
   const serve = result.serves[serveIndex] ?? null
   const seek = (t: number) => player.current?.seek(t)
   const highlight = useMemo(() => (result.handedness ? ARM[result.handedness.side] : []), [result.handedness])
-  const [selection, setSelection] = useState<[number | null, number | null]>(analysis.segment ?? [null, null])
-  const [focusKey, setFocusKey] = useState<string | null>(null)
-  const focus = serve?.metrics.find((m) => m.key === focusKey) ?? null
   const comparison = useComparison(analysis, serve)
   const body = useBody(analysis.id, serve, comparison.reference?.id ?? null, comparison.refServe)
-  const showMetric = (metric: Metric) => {
-    setFocusKey(metric.key)
-    const g = metric.geometry
-    const frame = g?.kind === 'duration' ? g.from_frame : metric.frame
-    const t = pose ? pose.times[frame] + 0.25 / pose.fps : metric.time
-    player.current?.show(t)
-  }
 
   return (
     <div className="space-y-6">
@@ -152,76 +143,60 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
         <p key={w} className="rounded-lg border border-moderate/30 bg-moderate/10 px-4 py-3 text-sm text-moderate">{w}</p>
       ))}
 
-      <div className="grid gap-6 xl:grid-cols-[1fr_380px]">
-        <div className="space-y-4">
-          <VideoPlayer
-            ref={player}
+      <QualityFlag quality={result.quality} />
+      {serve && !serve.phase_order_consistent && (
+        <p className="rounded-lg border border-moderate/30 bg-moderate/10 px-4 py-3 text-sm text-moderate">
+          The detected phases are out of their usual order, so phase timings are uncertain.
+        </p>
+      )}
+
+      <div className="space-y-4">
+        <VideoPlayer
+          ref={player}
+          src={api.videoUrl(analysis.id)}
+          pose={pose}
+          phases={serve?.phases ?? []}
+          window={serve ? [serve.start_time, serve.end_time] : null}
+          highlight={highlight}
+          onTimeChange={setTime}
+          pose3dUrl={api.pose3dUrl(analysis.id)}
+          compare={comparison.spec}
+          compareRequest={comparison.picked}
+          bodies={body.sources}
+        />
+        {result.serves.length > 1 && (
+          <ServeCards
             src={api.videoUrl(analysis.id)}
-            pose={pose}
-            phases={serve?.phases ?? []}
-            window={serve ? [serve.start_time, serve.end_time] : null}
-            selection={selection}
-            focus={focus}
-            onClearFocus={() => setFocusKey(null)}
-            highlight={highlight}
-            onTimeChange={setTime}
-            pose3dUrl={api.pose3dUrl(analysis.id)}
-            compare={comparison.spec}
-            compareRequest={comparison.picked}
-            bodies={body.sources}
+            serves={result.serves}
+            current={serveIndex}
+            onPick={(i) => {
+              setServeIndex(i)
+              seek(result.serves[i].start_time)
+            }}
           />
-          {result.serves.length > 1 && (
-            <ServeCards
-              src={api.videoUrl(analysis.id)}
-              serves={result.serves}
-              current={serveIndex}
-              onPick={(i) => {
-                setServeIndex(i)
-                seek(result.serves[i].start_time)
-              }}
-            />
-          )}
-          {serve && <PhaseStrip phases={serve.phases} current={time} onSeek={seek} />}
-        </div>
-        <div className="space-y-4">
-          {serve && (
-            <Card title="Overall" aside={<ConfidenceBadge level={serve.confidence.level} />}>
-              <p className="text-sm text-soft">
-                Serve {serve.number} of {result.serves.length}, contact at{' '}
-                <button onClick={() => seek(serve.contact_time)} className="font-mono text-accent-fg hover:underline">
-                  {formatTime(serve.contact_time)}
-                </button>
-                .
-              </p>
-              {!serve.phase_order_consistent && (
-                <p className="mt-2 text-xs text-moderate">
-                  The detected phases are out of their usual order, so phase timings are uncertain.
-                </p>
-              )}
-            </Card>
-          )}
-          <QualityPanel quality={result.quality} />
-          <SegmentPicker analysis={analysis} player={player} selection={selection} onChange={setSelection} />
-        </div>
+        )}
+        {serve && <PhaseStrip phases={serve.phases} current={time} onSeek={seek} />}
       </div>
 
       {serve ? (
         <>
-          <MetricsPanel serve={serve} onSeek={seek} focused={focusKey} onFocus={showMetric} />
+          <ScoresPanel
+            analysisId={analysis.id}
+            serve={serve}
+            bodyKey={body.sources.own ? `${body.sources.own.meta.version ?? 0}-${body.sources.own.meta.hmr ? 'hmr' : ''}` : ''}
+            onSeek={seek}
+          />
           <MotionChart serve={serve} time={time} onSeek={seek} />
         </>
       ) : (
         <Card title="No serve detected">
           <p className="text-sm text-soft">
             {analysis.segment ? (
-              <>
-                There is no serve in the selected segment, so nothing was measured. Mark a segment that covers a
-                whole serve, from the toss to the follow-through, or analyse the whole video.
-              </>
+              <>There is no serve in the analysed part of this video, so nothing was measured. Analyse the whole video instead.</>
             ) : (
               <>
-                SweetSpot could not find a serve in this video automatically. Use <strong>Analyse a segment</strong>{' '}
-                to mark where the serve starts and ends, then run the analysis again.
+                SweetSpot could not find a serve in this video. Check that the whole serve, from the toss to the
+                follow-through, is in the video and that you are fully in frame, then upload it again.
               </>
             )}
           </p>
@@ -271,9 +246,6 @@ function ServeCards({ src, serves, current, onPick }: {
   )
 }
 
-// A serve takes roughly 2-4 seconds from the toss to the follow-through.
-const SHORT_SEGMENT_S = 2
-
 function useReanalyze(analysis: Analysis) {
   const navigate = useNavigate()
   const [busy, setBusy] = useState(false)
@@ -301,66 +273,12 @@ function SegmentNotice({ analysis }: { analysis: Analysis }) {
       <p className="text-sm text-fg">
         This analysis only covers{' '}
         <span className="font-mono">{formatTime(start)}–{formatTime(end)}</span> ({(end - start).toFixed(1)} s) of
-        the video, marked in blue on the timeline.
+        the video.
         {error && <span className="ml-2 text-low">{error}</span>}
       </p>
       <button className={buttonSecondary} disabled={busy} onClick={() => run()}>
         {busy ? 'Starting…' : 'Analyse whole video'}
       </button>
     </div>
-  )
-}
-
-function SegmentPicker({ analysis, player, selection, onChange }: {
-  analysis: Analysis
-  player: RefObject<PlayerHandle | null>
-  selection: [number | null, number | null]
-  onChange: (selection: [number | null, number | null]) => void
-}) {
-  const { run, busy, error } = useReanalyze(analysis)
-  const [start, end] = selection
-  const length = start !== null && end !== null ? end - start : null
-  const valid = length !== null && length >= 0.5
-  const now = () => player.current?.currentTime() ?? 0
-
-  return (
-    <Card title="Analyse a segment" aside={<Badge level="unknown">Manual</Badge>}>
-      <p className="mb-3 text-xs text-muted">
-        If the serve was missed or another movement was picked up, pause the video just before the toss and mark
-        the start, then pause after the follow-through and mark the end. The selection shows in blue on the
-        timeline.
-      </p>
-      <div className="grid grid-cols-2 gap-2">
-        <button className={buttonSecondary} onClick={() => onChange([now(), end])}>
-          Start {start !== null && <span className="font-mono text-xs text-accent-fg">{formatTime(start)}</span>}
-        </button>
-        <button className={buttonSecondary} onClick={() => onChange([start, now()])}>
-          End {end !== null && <span className="font-mono text-xs text-accent-fg">{formatTime(end)}</span>}
-        </button>
-      </div>
-      {length !== null && !valid && (
-        <p className="mt-2 text-xs text-moderate">The end must be at least half a second after the start.</p>
-      )}
-      {valid && length < SHORT_SEGMENT_S && (
-        <p className="mt-2 text-xs text-moderate">
-          This selection is only {length.toFixed(1)} s long. A serve usually takes 2–4 seconds from the toss to the
-          follow-through, so it may not contain a whole serve.
-        </p>
-      )}
-      <button className={`${buttonPrimary} mt-3 w-full`} disabled={!valid || busy} onClick={() => run([start!, end!])}>
-        {busy ? 'Starting…' : 'Re-run analysis on segment'}
-      </button>
-      {(start !== null || end !== null) && (
-        <button className="mt-2 w-full text-xs text-muted hover:text-fg" onClick={() => onChange([null, null])}>
-          Clear selection
-        </button>
-      )}
-      {analysis.segment && (
-        <button className={`${buttonSecondary} mt-2 w-full`} disabled={busy} onClick={() => run()}>
-          Analyse whole video instead
-        </button>
-      )}
-      {error && <p className="mt-2 text-xs text-low">{error}</p>}
-    </Card>
   )
 }

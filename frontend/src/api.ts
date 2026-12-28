@@ -83,6 +83,47 @@ export type Quality = {
   recommendations: string[]
 }
 
+/** One 3D measurement scored against the reference pro (see backend app/coaching/scores.py). */
+export type ScoreItem = {
+  key: string
+  label: string
+  unit: string
+  value: number
+  ref_value: number
+  better: 'more' | 'less' | 'match'
+  /** When it was measured (seconds into the video). */
+  time: number
+  score: number
+  /** For a range: where it went from and to. */
+  detail: string | null
+}
+
+export type ScoreCategory = {
+  key: string
+  label: string
+  score: number | null
+  confidence: Level | null
+  items: ScoreItem[]
+  /** The measurement that most holds the score down, when one does. */
+  focus: string | null
+  /** How it is measured, for the player. */
+  how: string
+  /** Cues and drills to improve it. */
+  improve: string[]
+  note: string | null
+}
+
+export type Scores =
+  | { pending: true }
+  | {
+    pending?: false
+    reference: { name: string; serves: number }
+    /** Measured on the fitted 3D body, or (where bodies cannot be built) the 3D pose. */
+    source: 'body' | 'pose'
+    overall: number | null
+    categories: ScoreCategory[]
+  }
+
 export type AnalysisResult = {
   pipeline_version: string
   stroke_type: string
@@ -243,6 +284,8 @@ export const api = {
   getFeedback: (id: string) => request<Feedback | null>(`/api/analyses/${id}/feedback`, undefined, { notFound: null }),
   generateFeedback: (id: string) => request<Feedback>(`/api/analyses/${id}/feedback`, { method: 'POST' }),
   bodyAvailable: () => request<{ available: boolean }>('/api/body'),
+  getScores: (id: string, serve: number) =>
+    request<Scores | null>(`/api/analyses/${id}/serves/${serve}/scores`, undefined, { notFound: null }),
   getBody: (id: string, serve: number) => request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`),
   buildBody: (id: string, serve: number) =>
     request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`, { method: 'POST' }),

@@ -113,7 +113,7 @@ def analyze_serves(seq: PoseSequence, view: str, segment: tuple[int, int] | None
     if not peaks:
         if segment is None:
             warnings.append(
-                "No serve was detected automatically. Select the part of the video that contains the serve and re-run the analysis."
+                "No serve was detected. Make sure the whole serve, from the toss to the follow-through, is in the video and the player is fully in frame."
             )
         else:
             # Measuring whatever moved fastest would present walking or a ball bounce as a serve, so say so instead.

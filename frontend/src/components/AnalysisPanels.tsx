@@ -1,54 +1,69 @@
-import type { ReactNode } from 'react'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import type { Metric, Phase, Quality, ServeResult } from '../api'
-import { Badge, Card, ConfidenceBadge, QualityValue } from './ui'
+import type { Phase, Quality, ServeResult } from '../api'
+import { Card } from './ui'
 import { formatTime } from '../format'
-import { unitDecimals } from '../measurement'
-
-const UNIT_NAMES: Record<string, string> = {
-  'TL/s': 'torso lengths per second',
-  TL: 'torso lengths',
-  '×': 'times your head height in the stance',
-}
 import { CHART_COLOURS, useTheme } from '../theme'
 
-export function QualityPanel({ quality }: { quality: Quality }) {
-  const rows: { label: string; value: ReactNode }[] = [
-    { label: 'Camera angle', value: <span className="font-medium text-fg">{quality.camera_view.name}</span> },
-    { label: 'Player visibility', value: <QualityValue level={quality.player_visibility.level} /> },
-    { label: 'Joint tracking', value: <QualityValue level={quality.joint_tracking.level} /> },
-    { label: 'Racket visibility', value: <QualityValue level={quality.racket_visibility.level} /> },
-    { label: 'Framing', value: <QualityValue level={quality.framing.level} /> },
-    { label: 'Frame rate', value: <span className="font-mono text-xs text-fg">{quality.frame_rate.fps.toFixed(0)} fps</span> },
-    { label: 'Resolution', value: <span className="font-mono text-xs text-fg">{quality.resolution.width}×{quality.resolution.height}</span> },
-    { label: 'Lighting', value: <QualityValue level={quality.lighting.level} /> },
-    { label: 'Sharpness', value: <QualityValue level={quality.sharpness.level} /> },
-  ]
+type QualityIssue = { label: string; detail: string; severe: boolean }
+
+/** What about the recording held the analysis back, worst first; empty when nothing did. */
+function qualityIssues(q: Quality): QualityIssue[] {
+  const issues: QualityIssue[] = []
+  const add = (level: string, label: string, fair: string, poor: string) => {
+    if (level === 'poor' || level === 'low') issues.push({ label, detail: poor, severe: true })
+    else if (level === 'fair' || level === 'moderate') issues.push({ label, detail: fair, severe: false })
+  }
+  if (!['side', 'oblique'].includes(q.camera_view.label)) {
+    issues.push({ label: 'Camera angle', detail: `Filmed from the ${q.camera_view.name.toLowerCase()}: a side or angled view measures the serve best.`, severe: false })
+  }
+  add(q.player_visibility.level, 'Player visibility', 'You are partly hidden in some frames.', 'You are hidden or out of frame in much of the video.')
+  add(q.joint_tracking.level, 'Joint tracking', 'Some joints were hard to follow.', 'Many joints could not be followed reliably.')
+  add(
+    q.framing.level,
+    'Framing',
+    'You are small in the frame.',
+    q.framing.cut_off ? 'Part of your body leaves the frame.' : 'You are very small in the frame.',
+  )
+  add(q.frame_rate.level, 'Frame rate', `${q.frame_rate.fps.toFixed(0)} fps blurs the fastest part of the swing.`, `${q.frame_rate.fps.toFixed(0)} fps is too few frames to catch the swing.`)
+  add(q.resolution.level, 'Resolution', `${q.resolution.width}×${q.resolution.height} is on the low side.`, `${q.resolution.width}×${q.resolution.height} is too low for fine detail.`)
+  add(q.lighting.level, 'Lighting', 'The video is a little dark or bright.', 'The video is too dark or too bright.')
+  add(q.sharpness.level, 'Sharpness', 'The video is slightly blurry.', 'The video is blurry.')
+  return issues.sort((x, y) => Number(y.severe) - Number(x.severe))
+}
+
+/** Shown only when the recording was bad: what was wrong with it (worst first) and how to film better. */
+export function QualityFlag({ quality }: { quality: Quality }) {
+  const issues = qualityIssues(quality)
+  // Front-on phone video at 30 fps (only fair) is the usual case and analyses well: flag only real problems.
+  if (quality.suitability.level !== 'unsuitable' && !issues.some((i) => i.severe)) return null
+  const bad = quality.suitability.level === 'unsuitable'
   return (
-    <Card title="Recording quality" aside={<Badge level={quality.suitability.level} />}>
-      <p className="mb-4 text-sm text-soft">{quality.suitability.summary}</p>
-      <dl className="divide-y divide-line text-sm">
-        {rows.map(({ label, value }) => (
-          <div key={label} className="flex items-center justify-between py-2">
-            <dt className="text-muted">{label}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {quality.recommendations.length > 0 && (
-        <div className="mt-4 rounded-lg border border-line bg-panel-2 p-3">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted">To record better footage</h3>
-          <ul className="space-y-1.5 text-sm">
-            {quality.recommendations.map((r) => (
-              <li key={r} className="flex gap-2">
-                <span className="mt-1.5 size-1 shrink-0 rounded-full bg-accent" />
-                {r}
-              </li>
-            ))}
-          </ul>
-        </div>
+    <div className={`rounded-xl border px-4 py-3 ${bad ? 'border-low/40 bg-low/10' : 'border-moderate/40 bg-moderate/10'}`}>
+      <p className={`text-sm font-semibold ${bad ? 'text-low' : 'text-moderate'}`}>
+        {bad ? 'This recording is too poor to trust the measurements' : 'Recording problems make some measurements less reliable'}
+      </p>
+      {issues.length > 0 && (
+        <ul className="mt-2 flex flex-wrap gap-2">
+          {issues.map((i) => (
+            <li
+              key={i.label}
+              title={i.detail}
+              className={`rounded-full border px-2.5 py-1 text-xs ${
+                i.severe ? 'border-low/40 bg-low/10 text-low' : 'border-moderate/40 bg-moderate/10 text-moderate'
+              }`}
+            >
+              <span className="font-semibold">{i.label}</span> <span className="text-soft">· {i.detail}</span>
+            </li>
+          ))}
+        </ul>
       )}
-    </Card>
+      {quality.recommendations.length > 0 && (
+        <p className="mt-2 text-sm text-soft">
+          <span className="font-medium text-fg">Next time: </span>
+          {quality.recommendations.join(' ')}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -78,114 +93,6 @@ export function PhaseStrip({ phases, current, onSeek }: { phases: Phase[]; curre
           <div className="font-mono text-[11px] text-muted">{formatTime(p.time)}</div>
         </button>
       ))}
-    </div>
-  )
-}
-
-const PHASE_ORDER = ['trophy', 'acceleration', 'contact', 'follow_through']
-
-export function MetricsPanel({ serve, onSeek, focused = null, onFocus }: {
-  serve: ServeResult
-  onSeek: (t: number) => void
-  focused?: string | null
-  onFocus?: (metric: Metric) => void
-}) {
-  const isPower = (m: Metric) => m.unit === 'TL/s' || m.unit === 'TL'
-  const angles = serve.metrics.filter((m) => m.unit !== 's' && !isPower(m))
-  const power = serve.metrics.filter(isPower)
-  const timing = serve.metrics.filter((m) => m.unit === 's')
-  angles.sort((a, b) => PHASE_ORDER.indexOf(a.phase) - PHASE_ORDER.indexOf(b.phase))
-  return (
-    <Card
-      title="Technique breakdown"
-      aside={<span className="text-xs text-muted">Measured from 2D pose tracking</span>}
-    >
-      <div className="grid gap-3 md:grid-cols-2">
-        {angles.map((m) => (
-          <MetricCard key={m.key} metric={m} onSeek={onSeek} active={focused === m.key} onFocus={onFocus} />
-        ))}
-      </div>
-      {power.length > 0 && (
-        <>
-          <h3 className="mb-1 mt-6 text-xs font-semibold uppercase tracking-wider text-muted">Power</h3>
-          <p className="mb-2 text-xs text-muted">
-            In torso lengths (TL), so the numbers don't depend on how far you stood from the camera.
-          </p>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {power.map((m) => (
-              <MetricCard key={m.key} metric={m} onSeek={onSeek} compact active={focused === m.key} onFocus={onFocus} />
-            ))}
-          </div>
-        </>
-      )}
-      {timing.length > 0 && (
-        <>
-          <h3 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wider text-muted">Timing</h3>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {timing.map((m) => (
-              <MetricCard key={m.key} metric={m} onSeek={onSeek} compact active={focused === m.key} onFocus={onFocus} />
-            ))}
-          </div>
-        </>
-      )}
-    </Card>
-  )
-}
-
-function MetricCard({ metric, onSeek, compact = false, active = false, onFocus }: {
-  metric: Metric
-  onSeek: (t: number) => void
-  compact?: boolean
-  active?: boolean
-  onFocus?: (metric: Metric) => void
-}) {
-  const value = metric.value.toFixed(unitDecimals(metric.unit))
-  return (
-    <div
-      className={`rounded-lg border bg-panel-2 p-4 ${active ? 'border-accent-fg ring-1 ring-accent-fg' : 'border-line'} ${metric.reliable ? '' : 'opacity-80'}`}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="text-sm font-medium text-fg">{metric.label}</div>
-        {!compact && <ConfidenceBadge level={metric.confidence.level} short />}
-      </div>
-      <div className="mt-2 flex items-baseline gap-2">
-        {metric.reliable ? (
-          <span className="font-mono text-2xl font-semibold text-fg">
-            {value}
-            <span className="ml-0.5 text-base text-muted" title={UNIT_NAMES[metric.unit]}>{metric.unit}</span>
-          </span>
-        ) : (
-          <span className="font-mono text-2xl font-semibold text-muted" title="Low confidence: shown as a rough estimate only">
-            ~{value}
-            <span className="ml-0.5 text-base">{metric.unit}</span>
-          </span>
-        )}
-        <button onClick={() => onSeek(metric.time)} className="ml-auto font-mono text-xs text-accent-dim hover:text-accent-fg">
-          {formatTime(metric.time)}
-        </button>
-      </div>
-      {compact && (
-        <div className="mt-1">
-          <ConfidenceBadge level={metric.confidence.level} short />
-        </div>
-      )}
-      {!compact && <p className="mt-2 text-xs leading-relaxed text-muted">{metric.description}</p>}
-      {metric.note && <p className="mt-2 text-xs leading-relaxed text-moderate/90">{metric.note}</p>}
-      {!metric.reliable && (
-        <p className="mt-2 text-xs leading-relaxed text-low/90">Not reliable enough to draw conclusions from.</p>
-      )}
-      {onFocus && metric.geometry && (
-        <button
-          onClick={() => onFocus(metric)}
-          className={`mt-3 flex items-center gap-1.5 text-xs font-medium ${active ? 'text-accent-fg' : 'text-muted hover:text-fg'}`}
-        >
-          <svg viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden>
-            <circle cx="8" cy="8" r="5.5" />
-            <circle cx="8" cy="8" r="1.5" fill="currentColor" />
-          </svg>
-          {active ? 'Showing on video' : 'Show on video'}
-        </button>
-      )}
     </div>
   )
 }
