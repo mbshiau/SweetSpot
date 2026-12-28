@@ -153,6 +153,35 @@ CHAIN = [
          "Drill: swing a towel overhead and make it snap at the top."),
     ),
 ]
+RACKET_WHIP = Category(
+    "racket_whip", "Racket whip",
+    "How many times faster the racket tip moves than your hand: your wrist and forearm turning the racket over.",
+    ("Hold the racket loosely so it can snap over at the top.",
+     "Let the forearm turn over (pronate) through contact, edge-on into the ball and face-on at impact."),
+)
+RACKET_SPEED = Category(
+    "racket_speed", "Racket speed",
+    "How fast the racket tip moves at its quickest, around contact, measured along the picture.",
+    ("Racket speed adds up the whole chain: work on its weakest link first.",
+     "A relaxed grip and arm let the racket whip through faster than a tight one."),
+)
+# Racket measures are scored against research on elite serves, not Alcaraz: only his analysed poses are kept, not
+# his video, so his racket cannot be found. Racket speed: elite men's flat serves reach about 43 m/s (Reid et al.,
+# as cited in Frontiers in Sports and Active Living, 2024), 155 km/h. Whip: an estimate (the tip sits about twice
+# as far from the shoulder as the hand at contact, and the wrist adds to that); no study found gives it directly.
+RACKET_REFERENCE = {"racket_speed": 155.0, "racket_whip": 3.0}
+RACKET_MEASURES: dict[str, Measure] = {
+    "racket_whip": Measure("racket_whip", "Racket tip over hand, at their quickest", "×", "more", 0),
+    "racket_speed": Measure("racket_speed", "Racket tip, at its quickest", "km/h", "more", 0),
+}
+RACKET_NOTES = {
+    "slow_video": "Record in slow motion (60 fps or more) to measure this: at {fps:.0f} fps the racket blurs and its "
+                  "quickest moment falls between frames.",
+    "pending": "Finding the racket in the video…",
+    "failed": "The racket couldn't be followed through contact in this clip.",
+    "unavailable": "Racket tracking isn't set up on this server.",
+}
+
 HAND = Category(
     "hand_speed", "Hand speed",
     "How fast your hitting hand moves at its quickest, around contact.",
@@ -236,9 +265,11 @@ def _detail(key: str, measured: dict) -> str | None:
     return f"{start} {measured['from']:.0f}°, {end} {measured['to']:.0f}° (180° is straight)"
 
 
-def score_serve(serve: dict, result: dict, body_folder: Path, pose3d: Path, body_meta: dict | None) -> dict | None:
+def score_serve(serve: dict, result: dict, body_folder: Path, pose3d: Path, body_meta: dict | None,
+                racket: dict | None = None) -> dict | None:
     """Score one serve of an analysis. `result` is the analysis result (for handedness); `body_meta` is the serve's
-    fitted body's stored meta, when it has one.
+    fitted body's stored meta, when it has one; `racket` is {"status", "fps", "values"} from app.coaching.racket
+    (values: its measure() result, when the racket was found).
 
     Scores come from the fitted body. While it is being built (it is, as soon as the analysis is opened), the answer
     is {"pending": True}: the quick 3D pose from one camera guesses depth too loosely to score from, so it is used
@@ -267,21 +298,23 @@ def score_serve(serve: dict, result: dict, body_folder: Path, pose3d: Path, body
 
     confidence = "high" if source == "body" and body_meta and body_meta.get("hmr") else "moderate"
 
-    def category(cat: Category, measures: dict[str, Measure], values: dict[str, dict]) -> dict:
+    def category(cat: Category, measures: dict[str, Measure], values: dict[str, dict],
+                 against: dict[str, float] = ref, ref_name: str | None = None, missing: str | None = None) -> dict:
         about = {"key": cat.key, "label": cat.label, "how": cat.how, "improve": list(cat.improve)}
         items = []
         for mkey, m in measures.items():
-            if m.category != cat.key or mkey not in values or mkey not in ref:
+            if m.category != cat.key or mkey not in values or mkey not in against:
                 continue
             own_m = values[mkey]
             items.append({
                 "key": mkey, "label": m.label, "unit": m.unit_name, "value": round(own_m["value"], 3),
-                "ref_value": round(ref[mkey], 3), "better": m.better, "time": own_m["time"],
-                "score": score_measure(own_m["value"], ref[mkey], m), "detail": _detail(mkey, own_m),
+                "ref_value": round(against[mkey], 3), "ref_name": ref_name, "better": m.better,
+                "time": own_m["time"], "score": score_measure(own_m["value"], against[mkey], m),
+                "detail": _detail(mkey, own_m),
             })
         if not items:
             return {**about, "score": None, "confidence": None, "items": [], "focus": None,
-                    "note": "Could not be measured on this serve."}
+                    "note": missing or "Could not be measured on this serve."}
         worst = min(items, key=lambda i: i["score"])
         return {**about, "score": round(sum(i["score"] for i in items) / len(items)), "confidence": confidence,
                 "items": items, "focus": worst["key"] if worst["score"] < 75 else None, "note": None}
@@ -290,14 +323,25 @@ def score_serve(serve: dict, result: dict, body_folder: Path, pose3d: Path, body
     power = None
     if source == "body":
         speeds = technique.measure_power(own, _phases(serve), hitting)
-        links = [category(cat, POWER_MEASURES, speeds) for cat in CHAIN]
+        racket = racket or {"status": "unavailable"}
+        values = dict(racket.get("values") or {})
+        if "racket_speed" in values:
+            values["racket_speed"] = {**values["racket_speed"], "value": values["racket_speed"]["value"] * 3.6}
+        state = racket["status"]
+        if state == "ready" and not values:
+            state = "failed"
+        missing = RACKET_NOTES.get(state, RACKET_NOTES["failed"]).format(fps=racket.get("fps") or 0)
+        racket_rows = {cat.key: category(cat, RACKET_MEASURES, values, RACKET_REFERENCE, "Elite", missing)
+                       for cat in (RACKET_WHIP, RACKET_SPEED)}
+        links = [category(cat, POWER_MEASURES, speeds) for cat in CHAIN] + [racket_rows["racket_whip"]]
         hand = category(HAND, POWER_MEASURES, speeds)
         chain_scores = [c["score"] for c in links if c["score"] is not None]
         chain = {"key": "chain", "label": "Kinetic chain power",
                  "score": round(sum(chain_scores) / len(chain_scores)) if chain_scores else None,
                  "children": links}
         weakest = min((c for c in links if c["score"] is not None), key=lambda c: c["score"], default=None)
-        power = {"overall": _mean([chain["score"], hand["score"]]), "chain": chain, "hand": hand,
+        power = {"overall": _mean([chain["score"], hand["score"], racket_rows["racket_speed"]["score"]]),
+                 "chain": chain, "hand": hand, "racket": racket_rows["racket_speed"], "racket_status": state,
                  "weakest": weakest["key"] if weakest else None}
 
     scored = [c["score"] for c in categories if c["score"] is not None]

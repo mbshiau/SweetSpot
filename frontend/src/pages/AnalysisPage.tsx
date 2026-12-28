@@ -149,58 +149,61 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
         </p>
       )}
 
-      <div className="space-y-4">
-        <VideoPlayer
-          ref={player}
-          src={api.videoUrl(analysis.id)}
-          pose={pose}
-          phases={serve?.phases ?? []}
-          window={serve ? [serve.start_time, serve.end_time] : null}
-          highlight={highlight}
-          onTimeChange={setTime}
-          pose3dUrl={api.pose3dUrl(analysis.id)}
-          compare={comparison.spec}
-          compareRequest={comparison.picked}
-          bodies={body.sources}
-          bodyNote={bodyNote(body.own)}
-        />
-        {result.serves.length > 1 && (
-          <ServeCards
+      {/* The video and its serve on the left; on wide screens, the scores beside it. */}
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px] xl:items-start">
+        <div className="space-y-4">
+          <VideoPlayer
+            ref={player}
             src={api.videoUrl(analysis.id)}
-            serves={result.serves}
-            current={serveIndex}
-            onPick={(i) => {
-              setServeIndex(i)
-              seek(result.serves[i].start_time)
-            }}
+            pose={pose}
+            phases={serve?.phases ?? []}
+            window={serve ? [serve.start_time, serve.end_time] : null}
+            highlight={highlight}
+            onTimeChange={setTime}
+            pose3dUrl={api.pose3dUrl(analysis.id)}
+            compare={comparison.spec}
+            compareRequest={comparison.picked}
+            bodies={body.sources}
+            bodyNote={bodyNote(body.own)}
           />
-        )}
-        {serve && <PhaseStrip phases={serve.phases} current={time} onSeek={seek} />}
-      </div>
+          {result.serves.length > 1 && (
+            <ServeCards
+              src={api.videoUrl(analysis.id)}
+              serves={result.serves}
+              current={serveIndex}
+              onPick={(i) => {
+                setServeIndex(i)
+                seek(result.serves[i].start_time)
+              }}
+            />
+          )}
+          {serve && <PhaseStrip phases={serve.phases} current={time} onSeek={seek} />}
+        </div>
 
-      {serve ? (
-        <>
-          <ScoresPanel
-            analysisId={analysis.id}
-            serve={serve}
-            bodyKey={body.sources.own ? `${body.sources.own.meta.version ?? 0}-${body.sources.own.meta.hmr ? 'hmr' : ''}` : ''}
-            onSeek={seek}
-          />
-        </>
-      ) : (
-        <Card title="No serve detected">
-          <p className="text-sm text-soft">
-            {analysis.segment ? (
-              <>There is no serve in the analysed part of this video, so nothing was measured. Analyse the whole video instead.</>
-            ) : (
-              <>
-                SweetSpot could not find a serve in this video. Check that the whole serve, from the toss to the
-                follow-through, is in the video and that you are fully in frame, then upload it again.
-              </>
-            )}
-          </p>
-        </Card>
-      )}
+        {serve ? (
+          <div className="space-y-4">
+            <ScoresPanel
+              analysisId={analysis.id}
+              serve={serve}
+              bodyKey={body.sources.own ? `${body.sources.own.meta.version ?? 0}-${body.sources.own.meta.hmr ? 'hmr' : ''}` : ''}
+              onSeek={seek}
+            />
+          </div>
+        ) : (
+          <Card title="No serve detected">
+            <p className="text-sm text-soft">
+              {analysis.segment ? (
+                <>There is no serve in the analysed part of this video, so nothing was measured. Analyse the whole video instead.</>
+              ) : (
+                <>
+                  SweetSpot could not find a serve in this video. Check that the whole serve, from the toss to the
+                  follow-through, is in the video and that you are fully in frame, then upload it again.
+                </>
+              )}
+            </p>
+          </Card>
+        )}
+      </div>
 
       {/* AI coaching feedback (components/FeedbackPanel.tsx) is built but switched off for now. */}
     </div>

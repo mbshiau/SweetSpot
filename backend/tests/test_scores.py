@@ -3,7 +3,7 @@ import pytest
 
 from app import pro_library
 from app.body import service
-from app.coaching import scores, technique
+from app.coaching import racket, scores, technique
 
 needs_body_model = pytest.mark.skipif(not service.available(), reason="the SMPL body model is not installed")
 
@@ -79,7 +79,9 @@ def test_the_pros_own_serves_score_close_to_full_marks():
         assert all(c["score"] is not None and c["how"] and c["improve"] for c in result["categories"])
         assert result["overall"] >= 75, (pro["name"], serve["number"], result["overall"])
         power = result["power"]
-        assert [c["key"] for c in power["chain"]["children"]] == [c.key for c in scores.CHAIN]
+        assert [c["key"] for c in power["chain"]["children"]] == [c.key for c in scores.CHAIN] + ["racket_whip"]
+        # No racket information given: the racket rows say why instead of scoring.
+        assert power["racket"]["score"] is None and power["racket"]["note"]
         assert power["overall"] >= 75, (pro["name"], serve["number"], power["overall"])
 
 
@@ -102,3 +104,46 @@ def test_power_reads_how_fast_each_link_moves_at_its_quickest():
 
 def test_power_needs_the_fitted_body():
     assert technique.measure_power(_synthetic_serve(), {"trophy": 0.5, "contact": 1.0}, "right") == {}
+
+
+def _track(fps=120.0, contact=1.0):
+    """A racket swinging about the hand: the hand at (500, 500) px moving up at 1000 px/s, the racket (200 px long
+    across the picture) turning about it, its tip moving 3000 px/s at its quickest, at contact."""
+    t = np.arange(0.4, 1.1, 1 / fps)
+    hand = np.stack([np.full_like(t, 500), 500 - 1000 * (t - 0.4)], -1)
+    angle = np.pi + 15 * (t - contact) ** 2 * np.sign(t - contact) + 15 * (t - contact)  # rad
+    tip = hand + 200 * np.stack([np.cos(angle), np.sin(angle)], -1)
+    frames, pose = [], []
+    for ti, h, p in zip(t, hand, tip):
+        box = [min(h[0], p[0]), min(h[1], p[1]), max(h[0], p[0]), max(h[1], p[1])]
+        frames.append({"time": float(ti), "box": [float(v) for v in box], "score": 0.9})
+    width = height = 1000
+    landmarks = {int(round(ti * fps)): h for ti, h in zip(t, hand)}
+    n = max(landmarks) + 1
+    pose = [[[0.5, 0.5, 1.0]] * 33 if i in landmarks else None for i in range(n)]
+    for i, h in landmarks.items():
+        pose[i] = [[0.5, 0.5, 1.0]] * 16 + [[h[0] / width, h[1] / height, 1.0]] + [[0.5, 0.5, 1.0]] * 16
+    return {"fps": fps, "hand": "right", "frames": frames}, {"fps": fps, "width": width, "height": height,
+                                                             "frames": pose}
+
+
+def test_racket_speed_and_whip_come_from_the_tip_against_the_hand():
+    track, pose = _track()
+    m = racket.measure(track, pose, 1.0)
+    # 3000 px/s against the hand's 1000 px/s near contact (the tip turning at 15 rad/s at 200 px, plus the hand).
+    assert m["racket_whip"]["value"] == pytest.approx(4.0, rel=0.15)
+    # 200 px is a 68.5 cm racket lying across the picture.
+    metres_per_px = racket.RACKET_M / 200
+    assert m["racket_speed"]["value"] == pytest.approx(4000 * metres_per_px, rel=0.2)
+
+
+def test_the_racket_must_be_found_through_contact():
+    track, pose = _track()
+    for f in track["frames"]:
+        if abs(f["time"] - 1.0) < 0.15:
+            f["box"] = None
+    assert racket.measure(track, pose, 1.0) is None
+
+
+def test_racket_rows_explain_slow_video(tmp_path):
+    assert racket.status("k", tmp_path / "pose.json", 1, 29.97) == "slow_video"

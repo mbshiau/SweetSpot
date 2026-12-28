@@ -11,7 +11,7 @@ from app.body import hmr
 from app.body import service as body
 from app.config import get_settings
 from app.db import get_session
-from app.coaching import scores
+from app.coaching import racket, scores
 from app.coaching import service as coaching
 from app.models import Analysis, Feedback, Reference, Video
 from app.pipeline.video import VideoError, probe
@@ -192,8 +192,11 @@ def get_scores(analysis_id: str, number: int, session: Session = Depends(get_ses
     analysis = _get(session, analysis_id)
     serve = _serve(analysis, number)
     folder = storage.body_dir(analysis.id)
+    hand = (analysis.result.get("handedness") or {}).get("side", "right")
+    racket_info = racket.info(f"{analysis.id}:{number}", storage.normalized_path(analysis.video.id),
+                              storage.pose_path(analysis.id), serve, hand, float(analysis.video.fps or 0))
     result = scores.score_serve(serve, analysis.result, folder, storage.pose3d_path(analysis.id),
-                                body.meta(folder, number))
+                                body.meta(folder, number), racket_info)
     if result is None:
         raise HTTPException(404, "This serve could not be measured in 3D, or there is no reference to score against.")
     return result

@@ -90,6 +90,8 @@ export type ScoreItem = {
   unit: string
   value: number
   ref_value: number
+  /** Who the reference value is from, when not the reference player (racket measures: research on elite serves). */
+  ref_name?: string | null
   better: 'more' | 'less' | 'match'
   /** When it was measured (seconds into the video). */
   time: number
@@ -131,6 +133,10 @@ export type PowerScores = {
   /** The links of the speed chain from the ground up, and their combined score. */
   chain: { key: string; label: string; score: number | null; children: ScoreCategory[] }
   hand: ScoreCategory
+  /** Racket speed, from the racket found in slow-motion video. */
+  racket: ScoreCategory
+  /** Where finding the racket stands: "pending" while it is being found. */
+  racket_status: 'ready' | 'pending' | 'slow_video' | 'failed' | 'unavailable'
   /** The chain's weakest link. */
   weakest: string | null
 }
