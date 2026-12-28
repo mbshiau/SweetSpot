@@ -20,7 +20,42 @@ function scoreColour(score: number): string {
   return `color-mix(in oklch, ${to} ${Math.round(((score - a) / (b - a)) * 100)}%, ${from})`
 }
 
-const format = (value: number, unit: string) => (unit === '°' ? `${value.toFixed(0)}°` : `${value.toFixed(2)} ${unit}`)
+function format(value: number, unit: string): string {
+  if (unit === '°' || unit === '°/s') return `${value.toFixed(0)}${unit}`
+  return `${value.toFixed(unit === 'TL/s' ? 1 : 2)} ${unit}`
+}
+
+/** A card title with its score out of 100. */
+function ScoredTitle({ title, score }: { title: string; score: number | null }) {
+  return (
+    <span className="flex items-baseline gap-3">
+      {title}
+      {score !== null && (
+        <span className="text-base tabular-nums" style={{ color: scoreColour(score) }}>
+          {score}
+          <span className="text-xs font-normal text-muted"> / 100</span>
+        </span>
+      )}
+    </span>
+  )
+}
+
+/** A score's bar and number, as a row's right-hand side. */
+function ScoreBar({ score }: { score: number | null }) {
+  return (
+    <>
+      <span className="h-1.5 overflow-hidden rounded-full bg-fg/5">
+        {score !== null && <span className="block h-full rounded-full" style={{ width: `${score}%`, background: scoreColour(score) }} />}
+      </span>
+      <span
+        className={`text-right text-base font-semibold tabular-nums ${score === null ? 'text-muted' : ''}`}
+        style={score === null ? undefined : { color: scoreColour(score) }}
+      >
+        {score ?? '–'}
+      </span>
+    </>
+  )
+}
 
 /**
  * The serve's technique, six parts measured in 3D and each scored against Carlos Alcaraz. `bodyKey` names the fitted
@@ -55,35 +90,45 @@ export function ScoresPanel({ analysisId, serve, bodyKey, onSeek }: {
     )
   }
 
+  const row = (c: ScoreCategory) => (
+    <CategoryRow
+      key={c.key}
+      category={c}
+      refName={data.reference.name}
+      open={open === c.key}
+      onToggle={() => setOpen(open === c.key ? null : c.key)}
+      onSeek={onSeek}
+    />
+  )
+  const power = data.power
   return (
-    <Card
-      title={
-        <span className="flex items-baseline gap-3">
-          Technique
-          {data.overall !== null && (
-            <span className="text-base tabular-nums" style={{ color: scoreColour(data.overall) }}>
-              {data.overall}
-              <span className="text-xs font-normal text-muted"> / 100</span>
-            </span>
-          )}
-        </span>
-      }
-      aside={<span className="text-xs text-muted">Against {data.reference.name} · measured in 3D</span>}
-    >
-      <ul className="divide-y divide-line">
-        {data.categories.map((c) => (
-          <CategoryRow
-            key={c.key}
-            category={c}
-            refName={data.reference.name}
-            open={open === c.key}
-            onToggle={() => setOpen(open === c.key ? null : c.key)}
-            onSeek={onSeek}
-          />
-        ))}
-      </ul>
-
-    </Card>
+    <>
+      <Card
+        title={<ScoredTitle title="Technique" score={data.overall} />}
+        aside={<span className="text-xs text-muted">Against {data.reference.name} · measured in 3D</span>}
+      >
+        <ul className="divide-y divide-line">
+          {data.categories.map(row)}
+        </ul>
+      </Card>
+      {power && (
+        <Card
+          title={<ScoredTitle title="Power" score={power.overall} />}
+          aside={<span className="text-xs text-muted">Against {data.reference.name} · peak speeds in 3D</span>}
+        >
+          <ul className="divide-y divide-line">
+            <li className="py-1">
+              <div className="grid grid-cols-[1fr_8rem_2.5rem_1rem] items-center gap-4 py-2">
+                <span className="text-sm font-medium text-fg">{power.chain.label}</span>
+                <ScoreBar score={power.chain.score} />
+              </div>
+              <ul className="mb-1 ml-1 border-l-2 border-line pl-4">{power.chain.children.map(row)}</ul>
+            </li>
+            {row(power.hand)}
+          </ul>
+        </Card>
+      )}
+    </>
   )
 }
 
@@ -107,17 +152,7 @@ function CategoryRow({ category: c, refName, open, onToggle, onSeek }: {
           {c.label}
           {c.confidence && c.confidence !== 'high' && <span className="ml-2 align-middle"><ConfidenceBadge level={c.confidence} short /></span>}
         </span>
-        <span className="h-1.5 overflow-hidden rounded-full bg-fg/5">
-          {c.score !== null && (
-            <span className="block h-full rounded-full" style={{ width: `${c.score}%`, background: scoreColour(c.score) }} />
-          )}
-        </span>
-        <span
-          className={`text-right text-base font-semibold tabular-nums ${c.score === null ? 'text-muted' : ''}`}
-          style={c.score === null ? undefined : { color: scoreColour(c.score) }}
-        >
-          {c.score ?? '–'}
-        </span>
+        <ScoreBar score={c.score} />
         <svg viewBox="0 0 16 16" className={`size-4 text-muted transition-transform ${open ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" strokeWidth={1.75}>
           <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>

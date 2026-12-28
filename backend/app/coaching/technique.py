@@ -182,3 +182,66 @@ def measure(j: Joints, phases: dict[str, float], hitting: str) -> dict[str, dict
             best = {"value": rng, "time": float(t[i_deep]), "from": float(knee[i_deep]), "to": straightest}
     out["bend_and_snap_range"] = best
     return out
+
+
+def measure_power(j: Joints, phases: dict[str, float], hitting: str) -> dict[str, dict]:
+    """How fast each link of the serve's speed chain moves, at its quickest, each {"value", "time"}:
+
+        knee_drive              the hips rising (torso lengths a second), from the deepest load to contact
+        bend_and_snap_speed     a knee straightening (° a second), for whichever leg is quicker
+        body_twist_speed        the shoulder line turning, seen from above (° a second)
+        arm_speed               the hitting elbow moving through the swing (torso lengths a second)
+        elbow_extension_speed   the hitting elbow straightening on the way up to the ball (° a second)
+        hand_speed              the hitting hand around contact (torso lengths a second)
+
+    Speeds come from frame-to-frame differences, so they depend on the frame rate: the bodies are all built at the
+    same rate (30 a second), which keeps a player and a pro comparable, though true peaks between frames are missed.
+    Only on a fitted body: the 3D pose is centred on the hips and too jittery to differentiate.
+    """
+    contact = phases.get("contact")
+    if j.source != "body" or contact is None or not (j.times[0] <= contact <= j.times[-1] + 0.05) or len(j.times) < 5:
+        return {}
+    h, o = ("r", "l") if hitting == "right" else ("l", "r")
+    at, up, t = j.at, j.up, j.times
+    near = np.flatnonzero(np.abs(t - contact) <= CONTACT_SEARCH_S)
+    ic = int(near[np.argmax(at[h + "w"][near] @ up)]) if len(near) else _index(t, contact)
+    contact = float(t[ic])
+    trophy = phases.get("trophy", contact - 0.5)
+    i_load = _index(t, trophy - LOAD_BEFORE_TROPHY_S)
+    i_end = _index(t, contact + 0.05)
+    hips = (at["lh"] + at["rh"]) / 2
+    shoulders = (at["ls"] + at["rs"]) / 2
+    torso = float(np.median(np.linalg.norm(shoulders - hips, axis=-1)))
+
+    def rate(x: np.ndarray) -> np.ndarray:
+        return np.gradient(x, t, axis=0)
+
+    def peak(values: np.ndarray, lo: int, hi: int) -> dict:
+        i = lo + int(np.argmax(values[lo:hi + 1]))
+        return {"value": float(values[i]), "time": float(t[i])}
+
+    out: dict[str, dict] = {}
+    height = hips @ up
+    lowest = i_load + int(np.argmin(height[i_load:ic + 1]))
+    out["knee_drive"] = peak(rate(height) / torso, lowest, i_end)
+
+    best = None
+    for leg in "lr":
+        knee = _angle(at[leg + "h"], at[leg + "k"], at[leg + "a"])
+        i_deep = i_load + int(np.argmin(knee[i_load:ic + 1]))
+        p = peak(rate(knee), i_deep, _index(t, contact + AFTER_CONTACT_S))
+        if best is None or p["value"] > best["value"]:
+            best = p
+    out["bend_and_snap_speed"] = best
+
+    flat = _flat(at[h + "s"] - at[o + "s"], up)
+    ref = flat[ic] / np.linalg.norm(flat[ic])
+    yaw = np.unwrap(np.arctan2(np.cross(ref, flat) @ up, flat @ ref))
+    out["body_twist_speed"] = peak(np.abs(np.degrees(rate(yaw))), i_load, i_end)
+
+    out["arm_speed"] = peak(np.linalg.norm(rate(at[h + "e"]), axis=-1) / torso, i_load, i_end)
+    elbow = _angle(at[h + "s"], at[h + "e"], at[h + "w"])
+    i_bent = i_load + int(np.argmin(elbow[i_load:ic + 1]))
+    out["elbow_extension_speed"] = peak(rate(elbow), i_bent, i_end)
+    out["hand_speed"] = peak(np.linalg.norm(rate(at[h + "w"]), axis=-1) / torso, _index(t, contact - 0.2), i_end)
+    return out

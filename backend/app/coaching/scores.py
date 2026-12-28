@@ -16,6 +16,7 @@ among tennis players: a systematic review and meta-analysis (Frontiers in Sports
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -109,6 +110,57 @@ CATEGORIES = [
 ]
 
 
+# Power: how fast each link of the speed chain moves at its quickest (app.coaching.technique.measure_power). All are
+# more-is-better, scored as the share of Alcaraz's. Only on the fitted body.
+POWER_MEASURES: dict[str, Measure] = {
+    "knee_drive": Measure("knee_drive", "Hips rising, at the quickest", "TL/s", "more", 0),
+    "bend_and_snap_speed": Measure("bend_and_snap_speed", "Knee straightening, at the quickest", "°/s", "more", 0),
+    "body_twist_speed": Measure("body_twist_speed", "Shoulders turning, at the quickest", "°/s", "more", 0),
+    "arm_speed": Measure("arm_speed", "Hitting elbow moving, at the quickest", "TL/s", "more", 0),
+    "elbow_extension_speed": Measure("elbow_extension_speed", "Elbow straightening, at the quickest", "°/s",
+                                     "more", 0),
+    "hand_speed": Measure("hand_speed", "Hitting hand, at the quickest", "TL/s", "more", 0),
+}
+
+# The speed chain, from the ground up; hand speed is what it adds up to.
+CHAIN = [
+    Category(
+        "knee_drive", "Knee drive",
+        "How fast your hips rise as your legs push you up toward the ball.",
+        ("Load the legs in the toss, then push up hard as the racket drops.", "Drill: squat jumps and box jumps."),
+    ),
+    Category(
+        "bend_and_snap_speed", "Bend and snap speed",
+        "How fast your knee straightens out of the bend.",
+        ("Bend deeper, then straighten explosively: the stretch adds speed.",
+         "Drill: hold a bent-knee trophy position, then jump into a shadow swing."),
+    ),
+    Category(
+        "body_twist_speed", "Body twist speed",
+        "How fast your shoulders turn toward the net, seen from above.",
+        ("Coil the shoulders past the hips in the toss; uncoil only after the legs push.",
+         "Drill: side-on medicine ball throws against a wall."),
+    ),
+    Category(
+        "arm_speed", "Arm speed",
+        "How fast your hitting elbow moves through the swing.",
+        ("Keep the arm loose so it whips rather than pushes.", "Drill: overhand throws for distance."),
+    ),
+    Category(
+        "elbow_extension_speed", "Elbow extension speed",
+        "How fast your elbow straightens on the way up to the ball.",
+        ("Let the racket drop deep, then throw its edge up at the ball.",
+         "Drill: swing a towel overhead and make it snap at the top."),
+    ),
+]
+HAND = Category(
+    "hand_speed", "Hand speed",
+    "How fast your hitting hand moves at its quickest, around contact.",
+    ("Hand speed is built by the chain: work on its weakest link first.",
+     "Keep a relaxed grip through the swing; a tight grip slows the hand."),
+)
+
+
 def score_measure(value: float, ref: float, m: Measure) -> int:
     if m.better == "more" and ref > 0:
         return round(100 * min(1.0, max(0.0, value / ref)))
@@ -142,18 +194,32 @@ def _pro_serves() -> list[tuple[dict, Path, dict]]:
 
 
 def reference(source: str) -> dict[str, float]:
-    """The reference player's middle value of each measure over all his serves, measured from `source`."""
+    """The reference player's middle value of each measure (technique and power) over all his serves, measured from
+    `source`. Kept until one of his clips or bodies changes."""
+    stamps = tuple(
+        f.stat().st_mtime for _, folder, _ in _pro_serves()
+        for f in (folder / "reference.json", folder / "pose3d.json", *sorted((folder / "body").glob("*.bin")))
+        if f.exists()
+    )
+    return dict(_reference(source, stamps))
+
+
+@lru_cache(maxsize=4)
+def _reference(source: str, _stamps: tuple) -> tuple[tuple[str, float], ...]:
     values: dict[str, list[float]] = {}
     for pro, folder, serve in _pro_serves():
         joints = _joints(folder / "body", folder / "pose3d.json", serve, source)
         if joints is None:
             continue
-        for key, m in technique.measure(joints, _phases(serve), pro.get("handedness", "right")).items():
+        hitting = pro.get("handedness", "right")
+        measured = {**technique.measure(joints, _phases(serve), hitting),
+                    **technique.measure_power(joints, _phases(serve), hitting)}
+        for key, m in measured.items():
             values.setdefault(key, []).append(m["value"])
         if source == "pose":  # the 3D pose is centred on the hips: the rise comes from the video instead
             values.setdefault("upward_drive", []).extend(
                 m["value"] for m in serve["metrics"] if m["key"] == "upward_drive")
-    return {k: float(np.median(v)) for k, v in values.items() if v}
+    return tuple((k, float(np.median(v))) for k, v in values.items() if v)
 
 
 # What the two ends of a range are, for the player (angles at a joint: 180° is straight).
@@ -200,30 +266,39 @@ def score_serve(serve: dict, result: dict, body_folder: Path, pose3d: Path, body
         return None
 
     confidence = "high" if source == "body" and body_meta and body_meta.get("hmr") else "moderate"
-    categories = []
-    for cat in CATEGORIES:
-        key, label = cat.key, cat.label
-        about = {"how": cat.how, "improve": list(cat.improve)}
+
+    def category(cat: Category, measures: dict[str, Measure], values: dict[str, dict]) -> dict:
+        about = {"key": cat.key, "label": cat.label, "how": cat.how, "improve": list(cat.improve)}
         items = []
-        for mkey, m in MEASURES.items():
-            if m.category != key or mkey not in measured or mkey not in ref:
+        for mkey, m in measures.items():
+            if m.category != cat.key or mkey not in values or mkey not in ref:
                 continue
-            own_m = measured[mkey]
+            own_m = values[mkey]
             items.append({
                 "key": mkey, "label": m.label, "unit": m.unit_name, "value": round(own_m["value"], 3),
                 "ref_value": round(ref[mkey], 3), "better": m.better, "time": own_m["time"],
-                "score": score_measure(own_m["value"], ref[mkey], m),
-                "detail": _detail(mkey, own_m),
+                "score": score_measure(own_m["value"], ref[mkey], m), "detail": _detail(mkey, own_m),
             })
         if not items:
-            categories.append({"key": key, "label": label, "score": None, "confidence": None, "items": [],
-                               "focus": None, **about, "note": "Could not be measured on this serve."})
-            continue
+            return {**about, "score": None, "confidence": None, "items": [], "focus": None,
+                    "note": "Could not be measured on this serve."}
         worst = min(items, key=lambda i: i["score"])
-        categories.append({"key": key, "label": label, "score": round(sum(i["score"] for i in items) / len(items)),
-                           "confidence": confidence, "items": items,
-                           "focus": worst["key"] if worst["score"] < 75 else None, **about,
-                           "note": None})
+        return {**about, "score": round(sum(i["score"] for i in items) / len(items)), "confidence": confidence,
+                "items": items, "focus": worst["key"] if worst["score"] < 75 else None, "note": None}
+
+    categories = [category(cat, MEASURES, measured) for cat in CATEGORIES]
+    power = None
+    if source == "body":
+        speeds = technique.measure_power(own, _phases(serve), hitting)
+        links = [category(cat, POWER_MEASURES, speeds) for cat in CHAIN]
+        hand = category(HAND, POWER_MEASURES, speeds)
+        chain_scores = [c["score"] for c in links if c["score"] is not None]
+        chain = {"key": "chain", "label": "Kinetic chain power",
+                 "score": round(sum(chain_scores) / len(chain_scores)) if chain_scores else None,
+                 "children": links}
+        weakest = min((c for c in links if c["score"] is not None), key=lambda c: c["score"], default=None)
+        power = {"overall": _mean([chain["score"], hand["score"]]), "chain": chain, "hand": hand,
+                 "weakest": weakest["key"] if weakest else None}
 
     scored = [c["score"] for c in categories if c["score"] is not None]
     return {
@@ -231,4 +306,10 @@ def score_serve(serve: dict, result: dict, body_folder: Path, pose3d: Path, body
         "source": source,
         "overall": round(sum(scored) / len(scored)) if scored else None,
         "categories": categories,
+        "power": power,
     }
+
+
+def _mean(scores: list[int | None]) -> int | None:
+    known = [x for x in scores if x is not None]
+    return round(sum(known) / len(known)) if known else None

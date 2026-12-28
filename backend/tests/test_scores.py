@@ -78,7 +78,27 @@ def test_the_pros_own_serves_score_close_to_full_marks():
         assert [c["key"] for c in result["categories"]] == [c.key for c in scores.CATEGORIES]
         assert all(c["score"] is not None and c["how"] and c["improve"] for c in result["categories"])
         assert result["overall"] >= 75, (pro["name"], serve["number"], result["overall"])
+        power = result["power"]
+        assert [c["key"] for c in power["chain"]["children"]] == [c.key for c in scores.CHAIN]
+        assert power["overall"] >= 75, (pro["name"], serve["number"], power["overall"])
 
 
 def test_the_reference_player_has_clips_in_the_library():
     assert any(p["name"] == scores.REFERENCE_PLAYER for p in pro_library.all_pros())
+
+
+def test_power_reads_how_fast_each_link_moves_at_its_quickest():
+    serve = _synthetic_serve()
+    body = technique.Joints(serve.times, serve.at, serve.up, "body")
+    p = technique.measure_power(body, {"trophy": 0.5, "contact": 1.0}, "right")
+    # The elbow opens 90° over the first second and the shoulders turn 90° over it: about 90° a second each.
+    assert p["elbow_extension_speed"]["value"] == pytest.approx(90, abs=8)
+    assert p["body_twist_speed"]["value"] == pytest.approx(90, abs=8)
+    # The front knee opens 65° over 0.7 s.
+    assert p["bend_and_snap_speed"]["value"] == pytest.approx(65 / 0.7, abs=8)
+    assert set(p) == {"knee_drive", "bend_and_snap_speed", "body_twist_speed", "arm_speed",
+                      "elbow_extension_speed", "hand_speed"}
+
+
+def test_power_needs_the_fitted_body():
+    assert technique.measure_power(_synthetic_serve(), {"trophy": 0.5, "contact": 1.0}, "right") == {}

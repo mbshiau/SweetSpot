@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, STAGE_LABELS, type Analysis, type BodyStatus, type PoseData, type ServeResult } from '../api'
-import { MotionChart, PhaseStrip, QualityFlag } from '../components/AnalysisPanels'
+import { PhaseStrip, QualityFlag } from '../components/AnalysisPanels'
 import { Card, ProgressBar } from '../components/ui'
 import { ScoresPanel } from '../components/ScoresPanel'
 import { buttonPrimary, buttonSecondary, formatTime } from '../format'
 import { VideoPlayer, type PlayerHandle } from '../components/VideoPlayer'
-import { ComparePanel, ReferenceControl } from '../components/ComparePanel'
+import { ReferenceControl } from '../components/ComparePanel'
 import { useComparison } from '../useComparison'
 import { useBody } from '../useBody'
 
@@ -186,7 +186,6 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
             bodyKey={body.sources.own ? `${body.sources.own.meta.version ?? 0}-${body.sources.own.meta.hmr ? 'hmr' : ''}` : ''}
             onSeek={seek}
           />
-          <MotionChart serve={serve} time={time} onSeek={seek} />
         </>
       ) : (
         <Card title="No serve detected">
@@ -204,7 +203,6 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
       )}
 
       {/* AI coaching feedback (components/FeedbackPanel.tsx) is built but switched off for now. */}
-      {serve && <ComparePanel analysis={analysis} serve={serve} comparison={comparison} />}
     </div>
   )
 }

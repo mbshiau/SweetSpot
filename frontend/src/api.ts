@@ -122,7 +122,18 @@ export type Scores =
     source: 'body' | 'pose'
     overall: number | null
     categories: ScoreCategory[]
+    /** How fast the speed chain moves, from the fitted body only. */
+    power: PowerScores | null
   }
+
+export type PowerScores = {
+  overall: number | null
+  /** The links of the speed chain from the ground up, and their combined score. */
+  chain: { key: string; label: string; score: number | null; children: ScoreCategory[] }
+  hand: ScoreCategory
+  /** The chain's weakest link. */
+  weakest: string | null
+}
 
 export type AnalysisResult = {
   pipeline_version: string

@@ -1,8 +1,6 @@
-import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import type { Phase, Quality, ServeResult } from '../api'
+import type { Phase, Quality } from '../api'
 import { Card } from './ui'
 import { formatTime } from '../format'
-import { CHART_COLOURS, useTheme } from '../theme'
 
 type QualityIssue = { label: string; detail: string; severe: boolean }
 
@@ -94,78 +92,6 @@ export function PhaseStrip({ phases, current, onSeek }: { phases: Phase[]; curre
         </button>
       ))}
     </div>
-  )
-}
-
-export function MotionChart({ serve, time, onSeek }: { serve: ServeResult; time: number; onSeek: (t: number) => void }) {
-  const data = serve.series.time.map((t, i) => ({
-    t,
-    elbow: serve.series.hitting_elbow_angle[i],
-    knee: serve.series.knee_flexion[i],
-  }))
-  const c = CHART_COLOURS[useTheme().theme]
-  const marks = serve.phases.filter((p) => ['trophy', 'racket_drop', 'contact'].includes(p.key))
-  return (
-    <Card
-      title="Joint angles over time"
-      aside={
-        <div className="flex gap-4 text-xs">
-          <span className="flex items-center gap-1.5 text-soft"><span className="h-0.5 w-3" style={{ background: c.line1 }} />Hitting elbow</span>
-          <span className="flex items-center gap-1.5 text-soft"><span className="h-0.5 w-3 bg-chart-2" />Knee bend</span>
-        </div>
-      }
-    >
-      <div className="h-64">
-        <ResponsiveContainer width="100%" height="100%">
-          <LineChart
-            data={data}
-            margin={{ top: 8, right: 8, bottom: 0, left: -16 }}
-            onClick={(state) => {
-              const label = (state as { activeLabel?: number | string } | null)?.activeLabel
-              if (label !== undefined) onSeek(Number(label))
-            }}
-          >
-            <CartesianGrid stroke={c.grid} strokeDasharray="3 3" vertical={false} />
-            <XAxis
-              dataKey="t"
-              type="number"
-              domain={['dataMin', 'dataMax']}
-              tickFormatter={(t: number) => `${t.toFixed(1)}s`}
-              stroke={c.axis}
-              fontSize={11}
-              tickLine={false}
-            />
-            <YAxis stroke={c.axis} fontSize={11} tickLine={false} axisLine={false} unit="°" domain={[0, 180]} />
-            <Tooltip
-              contentStyle={{ background: c.panel, border: `1px solid ${c.grid}`, borderRadius: 8, fontSize: 12, color: c.axis }}
-              labelFormatter={(t) => formatTime(Number(t))}
-              formatter={(v, name) => [`${Number(v).toFixed(0)}°`, name === 'elbow' ? 'Hitting elbow' : 'Knee bend']}
-            />
-            {marks.map((p, i) => (
-              <ReferenceLine
-                key={p.key}
-                x={p.time}
-                stroke={c.marker}
-                // Phases can be a few frames apart, so alternate label sides to keep them readable.
-                label={{
-                  value: p.label,
-                  fill: c.axis,
-                  fontSize: 10,
-                  position: i % 2 === 0 ? 'insideTopRight' : 'insideTopLeft',
-                  dy: i === 2 ? 14 : 0,
-                }}
-              />
-            ))}
-            <ReferenceLine x={time} stroke={c.cursor} strokeOpacity={0.6} />
-            <Line type="monotone" dataKey="elbow" stroke={c.line1} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
-            <Line type="monotone" dataKey="knee" stroke={c.line2} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
-          </LineChart>
-        </ResponsiveContainer>
-      </div>
-      <p className="mt-2 text-xs text-muted">
-        Angles are projected onto the camera image. Compare recordings only when they were filmed from a similar angle.
-      </p>
-    </Card>
   )
 }
 
