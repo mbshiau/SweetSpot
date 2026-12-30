@@ -1,4 +1,16 @@
 export type Level = 'high' | 'moderate' | 'low'
+
+/** The player's own settings: what the video can't reliably tell. Unset until the player chooses. */
+export type Player = { backhand: 'one' | 'two' | null }
+
+/** Where a serve's detailed analysis (the HMR body, then racket tracking) stands. */
+export type ServeDetail = {
+  number: number
+  state: 'unavailable' | 'idle' | 'queued' | 'running' | 'done' | 'failed'
+  /** While queued or running: which part is waiting or under way, the 3D body first, then the racket. */
+  step: 'body' | 'racket' | null
+  error: string | null
+}
 export type Confidence = { score: number; level: Level }
 export type QualityLevel = 'good' | 'fair' | 'poor' | 'unknown' | 'not_assessed'
 
@@ -305,6 +317,16 @@ export const api = {
   bodyAvailable: () => request<{ available: boolean }>('/api/body'),
   getScores: (id: string, serve: number) =>
     request<Scores | null>(`/api/analyses/${id}/serves/${serve}/scores`, undefined, { notFound: null }),
+  getPlayer: () => request<Player>('/api/player'),
+  setPlayer: (player: Player) =>
+    request<Player>('/api/player', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(player),
+    }),
+  getServesDetail: (id: string) => request<{ serves: ServeDetail[] }>(`/api/analyses/${id}/serves/detail`),
+  analyzeServe: (id: string, serve: number) =>
+    request<ServeDetail>(`/api/analyses/${id}/serves/${serve}/analyze`, { method: 'POST' }),
   getBody: (id: string, serve: number) => request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`),
   buildBody: (id: string, serve: number) =>
     request<BodyStatus>(`/api/analyses/${id}/serves/${serve}/body`, { method: 'POST' }),

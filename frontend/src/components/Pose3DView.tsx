@@ -226,6 +226,8 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
   const viewRef = useRef<(view: View) => void>(() => {})
   const [data, setData] = useState<Pose3D | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Without WebGL there is nothing to draw with: say so rather than let three.js throw and blank the page.
+  const [webgl, setWebgl] = useState(supportsWebGL)
   const [outside, setOutside] = useState(false)
   const [refEnded, setRefEnded] = useState(false)
   // The serve's span as a string, so a new but equal list of phases does not rebuild the scene.
@@ -297,13 +299,22 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
 
   useEffect(() => {
     const mount = mountRef.current
-    if (!data || !mount) return
+    if (!data || !mount || !webgl) return
 
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true })
+    } catch (e) {
+      console.error('3D view: could not start WebGL', e)
+      // WebGL failing here (after the check at mount said it works) is only found out by trying.
+      // oxlint-disable-next-line react/set-state-in-effect
+      setWebgl(false)
+      return
+    }
     const scene = new THREE.Scene()
     scene.background = new THREE.Color(BACKGROUND)
 
     const camera = new THREE.PerspectiveCamera(35, 1, 0.05, 50)
-    const renderer = new THREE.WebGLRenderer({ antialias: true })
     renderer.setPixelRatio(window.devicePixelRatio)
     mount.appendChild(renderer.domElement)
     const controls = new OrbitControls(camera, renderer.domElement)
@@ -578,7 +589,19 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
       for (const m of [playerMaterial, refMaterial, depthMaterial]) m.dispose()
       mount.removeChild(renderer.domElement)
     }
-  }, [data, video, reference, compare, meshes, phaseTimes])
+  }, [data, video, reference, compare, meshes, phaseTimes, webgl])
+
+  if (!webgl) {
+    return (
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#111214] p-6 text-center text-sm text-white/70">
+        <p className="font-medium text-white">Your browser can't show 3D right now</p>
+        <p className="max-w-sm">
+          WebGL, which draws the 3D view, is turned off or unavailable. Quit your browser completely and reopen
+          it; if that doesn't help, check that hardware (graphics) acceleration is on in its settings.
+        </p>
+      </div>
+    )
+  }
 
   return (
     <div className="absolute inset-0">
@@ -648,4 +671,16 @@ export function Pose3DView({ url, video, phases = NO_PHASES, compare = null, lay
       )}
     </div>
   )
+}
+
+/** Whether this browser can draw with WebGL (it can be off, or switched off by the browser after a GPU crash). */
+function supportsWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas')
+    const gl = canvas.getContext('webgl2') ?? canvas.getContext('webgl')
+    gl?.getExtension('WEBGL_lose_context')?.loseContext()
+    return gl !== null
+  } catch {
+    return false
+  }
 }

@@ -108,6 +108,17 @@ def test_caught_toss_is_not_counted_as_a_serve():
     assert any("caught" in w for w in result["warnings"])
 
 
+def test_a_tracking_glitch_on_the_tossing_arm_does_not_flip_handedness():
+    seq = make_sequence(duration=5.0)
+    # After the serve, the tossing wrist jumps across the picture and back in one frame (low down, as when the
+    # model briefly loses the arm in a dark clip): far faster than any swing.
+    i = int(4.5 * seq.fps)
+    seq.xy[i, LM.LEFT_WRIST] = seq.xy[i, LM.LEFT_WRIST] + np.array([0.4, 0.0])
+    result = serve.analyze_serves(seq, "side")
+    assert result["handedness"]["side"] == "right"
+    assert len(result["serves"]) == 1
+
+
 def test_speeds_do_not_depend_on_distance_from_camera():
     near = make_sequence()
     far = make_sequence()

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type BodyStatus, type ServeResult } from './api'
 import type { BodySource } from './body'
 
@@ -13,6 +13,8 @@ export function useBody(analysisId: string, serve: ServeResult | null, refId: st
   const [error, setError] = useState<string | null>(null)
   // Serves this page has already asked to build, so a failure is not retried in a loop.
   const requested = useRef(new Set<string>())
+  // Goes up to check the body again (when its detailed analysis starts or ends).
+  const [refreshes, setRefreshes] = useState(0)
 
   useEffect(() => {
     api.bodyAvailable().then((r) => setAvailable(r.available), () => setAvailable(false))
@@ -40,7 +42,7 @@ export function useBody(analysisId: string, serve: ServeResult | null, refId: st
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [analysisId, serve, ownKey, running])
+  }, [analysisId, serve, ownKey, running, refreshes])
 
   const refKey = refId && refServe ? `${refId}:${refServe.number}` : null
   useEffect(() => {
@@ -82,5 +84,6 @@ export function useBody(analysisId: string, serve: ServeResult | null, refId: st
     ref: refMeta && refId && refServe ? { url: api.referenceBodyDataUrl(refId, refServe.number, refMeta), meta: refMeta } : null,
   }), [ownMeta, refMeta, analysisId, serve, refId, refServe])
 
-  return { available, own: ownStatus, ref: refStatus, build, error, sources }
+  const refresh = useCallback(() => setRefreshes((n) => n + 1), [])
+  return { available, own: ownStatus, ref: refStatus, build, error, sources, refresh }
 }

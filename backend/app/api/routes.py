@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import pro_library, storage, worker
+from app import detail, player, pro_library, storage, worker
 from app.body import hmr
 from app.body import service as body
 from app.config import get_settings
@@ -15,7 +15,7 @@ from app.coaching import racket, scores
 from app.coaching import service as coaching
 from app.models import Analysis, Feedback, Reference, Video
 from app.pipeline.video import VideoError, probe
-from app.schemas import AnalysisOut, FeedbackOut, ReferenceDetail, ReferenceIn, ReferenceOut, AnalysisSummary, ReanalyzeRequest, VideoOut
+from app.schemas import AnalysisOut, FeedbackOut, ReferenceDetail, ReferenceOut, AnalysisSummary, ReanalyzeRequest, VideoOut
 
 router = APIRouter(prefix="/api")
 
@@ -153,6 +153,17 @@ def get_pose(analysis_id: str, session: Session = Depends(get_session)) -> FileR
     return FileResponse(path, media_type="application/json")
 
 
+@router.get("/player", response_model=player.Player)
+def get_player() -> player.Player:
+    """The player's own settings (see app.player)."""
+    return player.load()
+
+
+@router.put("/player", response_model=player.Player)
+def set_player(body: player.Player) -> player.Player:
+    return player.save(body)
+
+
 @router.get("/body")
 def body_available() -> dict:
     """Whether the realistic body can be built (the SMPL model file is installed)."""
@@ -184,6 +195,43 @@ def get_body(analysis_id: str, number: int, session: Session = Depends(get_sessi
     hmr.enqueue(key, storage.normalized_path(analysis.video.id), storage.pose_path(analysis.id),
                 storage.pose3d_path(analysis.id), serve, storage.body_dir(analysis.id))
     return {**body.status(key, storage.body_dir(analysis.id), number), "improving": hmr.improving(key)}
+
+
+def _detail_state(analysis: Analysis, serve: dict) -> dict:
+    """Where one serve's detailed analysis (the HMR body, then racket tracking) stands."""
+    key, pose3d = f"{analysis.id}:{serve['number']}", storage.pose3d_path(analysis.id)
+    state = body_state = hmr.state(key, pose3d, serve["number"])
+    if state in ("done", "failed", "idle") and racket.busy(key):
+        state = "running" if key in hmr.running else "queued"
+    # Which part is waiting or under way: the 3D body first, then the racket.
+    step = None if state not in ("queued", "running") else "racket" if body_state == "done" else "body"
+    return {"number": serve["number"], "state": state, "step": step,
+            "error": hmr.failure(pose3d, serve["number"]) if state == "failed" else None}
+
+
+@router.get("/analyses/{analysis_id}/serves/detail")
+def get_serves_detail(analysis_id: str, session: Session = Depends(get_session)) -> dict:
+    """Where each serve's detailed analysis stands (see POST .../serves/{number}/analyze)."""
+    analysis = _get(session, analysis_id)
+    serves = (analysis.result or {}).get("serves") or []
+    # A server restart loses the queue: put back any serve still to do.
+    if analysis.status == "completed":
+        detail.queue(analysis.id, analysis.video.id, analysis.result, float(analysis.video.fps or 0))
+    return {"serves": [_detail_state(analysis, s) for s in serves]}
+
+
+@router.post("/analyses/{analysis_id}/serves/{number}/analyze", status_code=202)
+def analyze_serve(analysis_id: str, number: int, session: Session = Depends(get_session)) -> dict:
+    """Queue the serve's detailed analysis: the HMR body, then racket tracking. A serve that failed is tried again."""
+    analysis = _get(session, analysis_id)
+    serve = _serve(analysis, number)
+    if not hmr.available():
+        raise HTTPException(409, "HMR 2.0 is not set up on this server, so serves cannot be analysed in detail.")
+    pose2d, pose3d = storage.pose_path(analysis.id), storage.pose3d_path(analysis.id)
+    hmr.forget_failure(pose3d, number)
+    racket.forget_failure(pose2d, number)
+    detail.queue(analysis.id, analysis.video.id, analysis.result, float(analysis.video.fps or 0), {number})
+    return _detail_state(analysis, serve)
 
 
 @router.get("/analyses/{analysis_id}/serves/{number}/scores")
@@ -293,28 +341,6 @@ def _builtin(pro: dict) -> ReferenceOut:
         created_at=None,
         default_serve=pro.get("default_serve"),
     )
-
-
-@router.put("/analyses/{analysis_id}/reference", response_model=ReferenceOut)
-def set_reference(analysis_id: str, body: ReferenceIn, session: Session = Depends(get_session)) -> ReferenceOut:
-    """Mark an analysis as a reference serve (or rename it)."""
-    analysis = _get(session, analysis_id)
-    if analysis.status != "completed" or not (analysis.result or {}).get("serves"):
-        raise HTTPException(409, "Only a completed analysis with at least one detected serve can be a reference.")
-    if analysis.reference is None:
-        analysis.reference = Reference(analysis_id=analysis.id, name=body.name.strip())
-    else:
-        analysis.reference.name = body.name.strip()
-    session.commit()
-    return _reference(analysis.reference)
-
-
-@router.delete("/analyses/{analysis_id}/reference", status_code=204)
-def remove_reference(analysis_id: str, session: Session = Depends(get_session)) -> None:
-    analysis = _get(session, analysis_id)
-    if analysis.reference is not None:
-        session.delete(analysis.reference)
-        session.commit()
 
 
 def _reference(ref: Reference) -> ReferenceOut:

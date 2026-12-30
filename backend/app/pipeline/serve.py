@@ -72,6 +72,8 @@ WRIST_PEAK_TO_CONTACT_S = 0.033
 # waiting for the ball, for at least half of this window. After a real serve it is already down by then.
 CATCH_WINDOW_S = (0.1, 0.6)
 CATCH_HAND_UP_FRACTION = 0.5
+# Handedness: how many of each wrist's fastest moments above the head are compared (their median).
+HANDEDNESS_PEAKS = 5
 
 
 @dataclass
@@ -133,13 +135,31 @@ def analyze_serves(seq: PoseSequence, view: str, segment: tuple[int, int] | None
 
 
 def _hitting_side(px: np.ndarray, seq: PoseSequence, scale: float, segment) -> dict:
-    """The hitting arm is the one whose wrist moves fastest; the tossing arm moves much more slowly."""
+    """The hitting arm is the one whose wrist moves fastest above the head; the tossing arm, up there too, moves
+    much more slowly.
+
+    Only speeds around moments the wrist is above the head count, and the fastest few (a second apart) are
+    averaged: a single tracking glitch (the two arms swapped for a frame, say, in a dark clip) can be far faster than
+    any real swing, and used to decide it alone.
+    """
     lo, hi = segment or (0, seq.n)
+    radius = max(1, int(0.2 * seq.fps))
+    gap = max(1, int(seq.fps))
     peaks = {}
     for name, side in (("left", LEFT), ("right", RIGHT)):
-        s = _filled(speed(px[lo:hi, side.wrist], seq.fps) / scale)
-        s = _median3(s)
-        peaks[name] = float(np.nanmax(s)) if np.isfinite(s).any() else 0.0
+        s = _median3(_filled(speed(px[lo:hi, side.wrist], seq.fps) / scale))
+        above = px[lo:hi, side.wrist, 1] < px[lo:hi, LM.NOSE, 1]
+        near_above = np.convolve(above.astype(float), np.ones(2 * radius + 1), "same") > 0
+        s = np.where(near_above & np.isfinite(s), s, 0.0)
+        top: list[float] = []
+        taken = np.zeros(len(s), bool)
+        for i in np.argsort(s)[::-1]:
+            if len(top) == HANDEDNESS_PEAKS or s[i] <= 0:
+                break
+            if not taken[max(0, i - gap) : i + gap + 1].any():
+                top.append(float(s[i]))
+            taken[i] = True
+        peaks[name] = float(np.median(top)) if top else 0.0
     side = "right" if peaks["right"] >= peaks["left"] else "left"
     high, low = max(peaks.values()), min(peaks.values())
     certainty = 0.0 if high <= 0 else float(np.clip((high - low) / high * 2, 0.0, 1.0))

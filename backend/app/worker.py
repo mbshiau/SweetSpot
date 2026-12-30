@@ -111,32 +111,14 @@ def process(analysis_id: str, estimator: PoseEstimator | None = None) -> None:
         analysis.status, analysis.stage, analysis.progress = "completed", "completed", 1.0
         analysis.completed_at = datetime.now(UTC)
         session.commit()
-        _improve_bodies(analysis.id, video_row.id, result.get("serves") or [])
-        _find_racket(analysis.id, video_row.id, result, float(video_row.fps or 0))
+        _queue_detail(analysis.id, video_row.id, result, float(video_row.fps or 0))
 
 
-def _improve_bodies(analysis_id: str, video_id: str, serves: list[dict]) -> None:
-    """Start improving the serves' bodies with HMR 2.0 in the background, where it is set up."""
-    from app.body import hmr
+def _queue_detail(analysis_id: str, video_id: str, result: dict, fps: float) -> None:
+    """Start each serve's detailed analysis (the HMR body, then the racket) in the background, where it is set up."""
+    from app import detail
 
-    try:
-        hmr.enqueue_analysis(analysis_id, video_id, serves)
-    except Exception:  # noqa: BLE001 - the analysis is done either way
-        log.exception("Could not start HMR for %s", analysis_id)
-
-
-def _find_racket(analysis_id: str, video_id: str, result: dict, fps: float) -> None:
-    """Start finding the racket through each serve in the background (slow-motion video only, after HMR)."""
-    from app import storage
-    from app.coaching import racket
-
-    hand = (result.get("handedness") or {}).get("side", "right")
-    try:
-        for serve in result.get("serves") or []:
-            racket.enqueue(f"{analysis_id}:{serve['number']}", storage.normalized_path(video_id),
-                           storage.pose_path(analysis_id), serve, hand, fps)
-    except Exception:  # noqa: BLE001 - the analysis is done either way
-        log.exception("Could not start racket tracking for %s", analysis_id)
+    detail.queue(analysis_id, video_id, result, fps)
 
 
 def _fail(session, analysis: Analysis, message: str) -> None:

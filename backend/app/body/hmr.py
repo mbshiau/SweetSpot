@@ -35,6 +35,8 @@ TIMEOUT_S = 45 * 60
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hmr")
 _lock = threading.Lock()
 _pending: set[str] = set()
+# The job running now (a serve's HMR reading, or racket tracking: app.coaching.racket shares this queue).
+running: set[str] = set()
 
 
 def python() -> Path:
@@ -64,6 +66,30 @@ def window(serve: dict) -> tuple[float, float]:
 def needed(pose3d_path: Path, serve: int) -> bool:
     return (available() and pose3d_path.exists() and not poses_path(pose3d_path, serve).exists()
             and not _failed_path(pose3d_path, serve).exists())
+
+
+def state(key: str, pose3d_path: Path, serve: int) -> str:
+    """Where the serve's detailed analysis stands: "unavailable" (HMR is not set up here), "done", "running",
+    "queued", "failed" or "idle" (not started, for example when the server restarted before its turn)."""
+    if not available():
+        return "unavailable"
+    with _lock:
+        # `running` also holds racket tracking (which shares this queue); only this serve's HMR job counts here.
+        if key in _pending:
+            return "running" if key in running else "queued"
+    if poses_path(pose3d_path, serve).exists():
+        return "done"
+    return "failed" if _failed_path(pose3d_path, serve).exists() else "idle"
+
+
+def failure(pose3d_path: Path, serve: int) -> str | None:
+    path = _failed_path(pose3d_path, serve)
+    return path.read_text() if path.exists() else None
+
+
+def forget_failure(pose3d_path: Path, serve: int) -> None:
+    """Let a serve whose reading failed be tried again."""
+    _failed_path(pose3d_path, serve).unlink(missing_ok=True)
 
 
 def improving(key: str) -> bool:
@@ -97,6 +123,8 @@ def _run(key: str, video: Path, pose2d: Path, pose3d: Path, serve: dict, body_fo
     from app.body import service
 
     number = serve["number"]
+    with _lock:
+        running.add(key)
     try:
         out = poses_path(pose3d, number)
         if not out.exists():
@@ -109,6 +137,7 @@ def _run(key: str, video: Path, pose2d: Path, pose3d: Path, serve: dict, body_fo
     finally:
         with _lock:
             _pending.discard(key)
+            running.discard(key)
 
 
 def read(video: Path, pose2d: Path, t0: float, t1: float, out: Path) -> None:

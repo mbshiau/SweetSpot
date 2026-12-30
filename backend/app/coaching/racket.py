@@ -65,6 +65,16 @@ def _failed_path(pose2d: Path, serve: int) -> Path:
     return pose2d.with_name(f"racket_serve_{serve}.failed")
 
 
+def forget_failure(pose2d: Path, serve: int) -> None:
+    """Let a serve whose racket could not be followed be tried again."""
+    _failed_path(pose2d, serve).unlink(missing_ok=True)
+
+
+def busy(key: str) -> bool:
+    with hmr._lock:
+        return key in _pending
+
+
 def contact_time(serve: dict) -> float | None:
     times = {p["key"]: p["time"] for p in serve.get("phases") or []}
     return serve.get("contact_time", times.get("contact"))
@@ -104,6 +114,8 @@ def enqueue(key: str, video: Path, pose2d: Path, serve: dict, hand: str, fps: fl
 
 def _run(key: str, video: Path, pose2d: Path, serve: dict, hand: str) -> None:
     number = serve["number"]
+    with hmr._lock:
+        hmr.running.add(key)
     try:
         out = track_path(pose2d, number)
         t0, t1 = window(serve)
@@ -123,6 +135,7 @@ def _run(key: str, video: Path, pose2d: Path, serve: dict, hand: str) -> None:
     finally:
         with hmr._lock:
             _pending.discard(key)
+            hmr.running.discard(key)
 
 
 def measure(track: dict, pose2d: dict, contact: float) -> dict | None:

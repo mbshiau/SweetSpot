@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from app.coaching import service
 from app.coaching.facts import build_facts
 from app.coaching.feedback import FeedbackError, generate_feedback
+from app import storage
 from app.db import SessionLocal
 from app.main import app
 from app.models import Analysis, Video
@@ -125,27 +126,6 @@ def test_feedback_endpoints():
         assert client.get(f"/api/analyses/{analysis_id}/feedback").status_code == 404
 
 
-def test_reference_endpoints():
-    with TestClient(app) as client:
-        with SessionLocal() as session:
-            video = Video(original_filename="pro.mp4", duration_s=10, fps=30, width=1280, height=720, size_bytes=1)
-            analysis = Analysis(video=video, status="completed", stage="completed", progress=1.0,
-                                result=make_result("side"))
-            session.add_all([video, analysis])
-            session.commit()
-            analysis_id = analysis.id
-
-        assert client.put(f"/api/analyses/{analysis_id}/reference", json={"name": ""}).status_code == 422
-        body = client.put(f"/api/analyses/{analysis_id}/reference", json={"name": " Pro A "}).json()
-        assert body["name"] == "Pro A" and body["serve_count"] == 4 and body["camera_view"] == "side"
-        client.put(f"/api/analyses/{analysis_id}/reference", json={"name": "Pro B"})
-        refs = client.get("/api/references").json()
-        assert [r["name"] for r in refs if r["analysis_id"] == analysis_id] == ["Pro B"]
-        assert client.get(f"/api/analyses/{analysis_id}").json()["reference_name"] == "Pro B"
-        assert client.delete(f"/api/analyses/{analysis_id}/reference").status_code == 204
-        assert all(r["analysis_id"] != analysis_id for r in client.get("/api/references").json())
-
-
 def test_builtin_pros(tmp_path, monkeypatch):
     import json
 
@@ -168,3 +148,52 @@ def test_builtin_pros(tmp_path, monkeypatch):
         assert len(detail["result"]["serves"]) == 4 and detail["analysis_id"] is None
         assert client.get("/api/references/pro-test-pro/pose3d").json()["floor_y"] == 0.9
         assert client.get("/api/references/pro-nobody").status_code == 404
+
+
+def test_serves_can_be_analysed_in_detail_one_by_one(monkeypatch):
+    from app.body import hmr
+    from app.coaching import racket
+
+    with TestClient(app) as client:
+        with SessionLocal() as session:
+            video = Video(original_filename="s.mp4", duration_s=10, fps=30, width=1280, height=720, size_bytes=1)
+            analysis = Analysis(video=video, status="completed", stage="completed", progress=1.0,
+                                result=make_result("side"))
+            session.add_all([video, analysis])
+            session.commit()
+            analysis_id = analysis.id
+
+        monkeypatch.setattr(hmr, "available", lambda: False)
+        detail = client.get(f"/api/analyses/{analysis_id}/serves/detail").json()
+        assert {s["state"] for s in detail["serves"]} == {"unavailable"} and len(detail["serves"]) == 4
+        assert client.post(f"/api/analyses/{analysis_id}/serves/1/analyze").status_code == 409
+
+        queued = []
+        monkeypatch.setattr(hmr, "available", lambda: True)
+        # Queues what the real one would: serves not done, failed or under way.
+        monkeypatch.setattr(hmr, "enqueue", lambda key, video, pose2d, pose3d, serve, folder: (
+            hmr.needed(pose3d, serve["number"]) and queued.append(("hmr", key))))
+        monkeypatch.setattr(racket, "enqueue", lambda key, *a: queued.append(("racket", key)))
+        pose3d = storage.pose3d_path(analysis_id)
+        pose3d.parent.mkdir(parents=True, exist_ok=True)
+        pose3d.write_text("{}")
+        pose3d.with_name("hmr_serve_2.failed").write_text("out of memory")
+        assert client.get(f"/api/analyses/{analysis_id}/serves/detail").json()["serves"][1] == {
+            "number": 2, "state": "failed", "step": None, "error": "out of memory"}
+        # Opening the analysis puts back serves still to do (after a server restart, say): not the failed one.
+        assert ("hmr", f"{analysis_id}:1") in queued and ("hmr", f"{analysis_id}:2") not in queued
+        queued.clear()
+        # Analysing a serve that failed tries it again.
+        assert client.post(f"/api/analyses/{analysis_id}/serves/2/analyze").json()["state"] == "idle"
+        assert not pose3d.with_name("hmr_serve_2.failed").exists()
+        assert queued == [("hmr", f"{analysis_id}:2"), ("racket", f"{analysis_id}:2")]
+        assert client.post(f"/api/analyses/{analysis_id}/serves/9/analyze").status_code == 404
+
+
+def test_backhand_setting_starts_unset_and_is_remembered():
+    with TestClient(app) as client:
+        assert client.get("/api/player").json() == {"backhand": None}
+        assert client.put("/api/player", json={"backhand": "sideways"}).status_code == 422
+        assert client.put("/api/player", json={"backhand": "one"}).json() == {"backhand": "one"}
+        assert client.get("/api/player").json() == {"backhand": "one"}
+        assert client.put("/api/player", json={"backhand": "two"}).json() == {"backhand": "two"}

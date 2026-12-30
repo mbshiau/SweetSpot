@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { api, STAGE_LABELS, type AnalysisSummary } from '../api'
 import { Badge, Card, ConfidenceBadge, ProgressBar } from '../components/ui'
 import { buttonPrimary, formatDate } from '../format'
+import { PlayerSettings } from '../components/PlayerSettings'
 
 export function Dashboard() {
   const [analyses, setAnalyses] = useState<AnalysisSummary[] | null>(null)
@@ -57,6 +58,8 @@ export function Dashboard() {
           value={completed.length ? `${completed.filter((a) => a.suitability === 'suitable').length}/${completed.length}` : '–'}
         />
       </div>
+
+      <PlayerSettings />
 
       <Card title="Recent analyses">
         {error && (

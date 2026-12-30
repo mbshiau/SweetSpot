@@ -65,10 +65,6 @@ class FeedbackOut(BaseModel):
     content: dict[str, Any] | None
 
 
-class ReferenceIn(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
-
-
 class ReferenceOut(BaseModel):
     id: str
     """Built-in pros have an id starting with "pro-" and no analysis_id; your own references use the analysis id."""

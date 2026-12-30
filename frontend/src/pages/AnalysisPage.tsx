@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { api, STAGE_LABELS, type Analysis, type BodyStatus, type PoseData, type ServeResult } from '../api'
+import { api, STAGE_LABELS, type Analysis, type BodyStatus, type PoseData, type ServeDetail, type ServeResult } from '../api'
 import { PhaseStrip, QualityFlag } from '../components/AnalysisPanels'
 import { Card, ProgressBar } from '../components/ui'
 import { ScoresPanel } from '../components/ScoresPanel'
@@ -8,6 +8,7 @@ import { buttonPrimary, buttonSecondary, formatTime } from '../format'
 import { VideoPlayer, type PlayerHandle } from '../components/VideoPlayer'
 import { useComparison } from '../useComparison'
 import { useBody } from '../useBody'
+import { useServeDetail } from '../useServeDetail'
 
 // Landmark indices of each arm, for highlighting the hitting arm in the overlay.
 const ARM = { right: [12, 14, 16], left: [11, 13, 15] }
@@ -114,6 +115,13 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
   const highlight = useMemo(() => (result.handedness ? ARM[result.handedness.side] : []), [result.handedness])
   const comparison = useComparison(analysis, serve)
   const body = useBody(analysis.id, serve, comparison.reference?.id ?? null, comparison.refServe)
+  const detail = useServeDetail(analysis.id)
+  // When the serve on screen starts or finishes its detailed analysis, load its body (and so its scores) again.
+  const currentDetail = serve ? detail.byNumber.get(serve.number)?.state : undefined
+  const { refresh: refreshBody } = body
+  useEffect(() => {
+    if (currentDetail) refreshBody()
+  }, [currentDetail, refreshBody])
 
   return (
     <div className="space-y-6">
@@ -164,7 +172,10 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
             bodies={body.sources}
             bodyNote={bodyNote(body.own)}
           />
-          {result.serves.length > 1 && (
+          {(result.serves.length > 1 || result.serves.some((s) => {
+            const state = detail.byNumber.get(s.number)?.state
+            return state && state !== 'done' && state !== 'unavailable'
+          })) && (
             <ServeCards
               src={api.videoUrl(analysis.id)}
               serves={result.serves}
@@ -173,8 +184,11 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
                 setServeIndex(i)
                 seek(result.serves[i].start_time)
               }}
+              detail={detail.byNumber}
+              onAnalyze={detail.analyze}
             />
           )}
+          {detail.error && <p className="text-xs text-low">{detail.error}</p>}
           {serve && <PhaseStrip phases={serve.phases} current={time} onSeek={seek} />}
         </div>
 
@@ -220,19 +234,21 @@ function bodyNote(status: BodyStatus | null): string | null {
 }
 
 /** One card per serve in the video, each showing its contact frame; picking one plays that serve. */
-function ServeCards({ src, serves, current, onPick }: {
+function ServeCards({ src, serves, current, onPick, detail, onAnalyze }: {
   src: string
   serves: ServeResult[]
   current: number
   onPick: (index: number) => void
+  detail: Map<number, ServeDetail>
+  onAnalyze: (number: number) => void
 }) {
   return (
     <div className="flex snap-x gap-3 overflow-x-auto pb-1">
       {serves.map((s, i) => (
+        <div key={s.number} className="w-44 shrink-0 snap-start">
         <button
-          key={s.number}
           onClick={() => onPick(i)}
-          className={`w-44 shrink-0 snap-start rounded-xl border-2 bg-panel p-2 text-left transition-colors ${
+          className={`w-full rounded-xl border-2 bg-panel p-2 text-left transition-colors ${
             i === current ? 'border-accent' : 'border-transparent hover:border-line'
           }`}
         >
@@ -249,8 +265,67 @@ function ServeCards({ src, serves, current, onPick }: {
             <span className="text-sm font-semibold text-fg">Serve {s.number}</span>
             <span className="font-mono text-xs text-muted">{formatTime(s.contact_time)}</span>
           </div>
+          <DetailBar detail={detail.get(s.number)} />
         </button>
+        <AnalyzeServe detail={detail.get(s.number)} onAnalyze={() => onAnalyze(s.number)} />
+        </div>
       ))}
+    </div>
+  )
+}
+
+/**
+ * Along the bottom of a serve card: how far its detailed analysis has got. Two parts, the 3D body (most of the
+ * time) then the racket; each is empty while waiting, has a highlight sliding across while under way, and fills
+ * when done.
+ */
+function DetailBar({ detail }: { detail: ServeDetail | undefined }) {
+  if (!detail || !['queued', 'running', 'done'].includes(detail.state)) return null
+  const done = detail.state === 'done'
+  const parts = [
+    { key: 'body', grow: 'flex-[3]' },
+    { key: 'racket', grow: 'flex-1' },
+  ].map((p) => {
+    const reached = done || (detail.step === 'racket' && p.key === 'body')
+    const active = detail.state === 'running' && detail.step === p.key
+    return { ...p, reached, active }
+  })
+  const label = done
+    ? 'Analyzed: the detailed 3D body and racket tracking are done'
+    : detail.state === 'queued'
+      ? `Queued: waiting for the serves before it (${detail.step === 'racket' ? 'racket tracking' : 'detailed 3D body'})`
+      : detail.step === 'racket'
+        ? 'Analyzing: tracking the racket'
+        : 'Analyzing: building the detailed 3D body'
+  return (
+    <div className="mt-2 flex gap-1" title={label} role="progressbar" aria-label={label}>
+      {parts.map((p) => (
+        <span key={p.key} className={`relative h-1 overflow-hidden rounded-full ${p.grow} ${p.reached ? 'bg-high' : 'bg-fg/10'}`}>
+          {p.active && <span className="progress-slide absolute inset-y-0 left-0 w-2/5 rounded-full bg-accent" />}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+/** Under a serve card, when its detailed analysis has not run or failed: a button to start it. */
+function AnalyzeServe({ detail, onAnalyze }: { detail: ServeDetail | undefined; onAnalyze: () => void }) {
+  if (!detail || (detail.state !== 'idle' && detail.state !== 'failed')) return null
+  const base = 'mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium'
+  return (
+    <div>
+      <button
+        onClick={onAnalyze}
+        className={`${base} border border-line bg-panel-2 text-soft transition hover:border-muted/50 hover:text-fg`}
+        title="Build the detailed 3D body (HMR 2.0) and track the racket. About a minute or two."
+      >
+        {detail.state === 'failed' ? 'Retry analysis' : 'Analyze serve'}
+      </button>
+      {detail.state === 'failed' && (
+        <p className="mt-1 line-clamp-2 text-[11px] text-low" title={detail.error ?? undefined}>
+          Failed{detail.error ? `: ${detail.error}` : ''}
+        </p>
+      )}
     </div>
   )
 }
