@@ -197,3 +197,22 @@ def test_backhand_setting_starts_unset_and_is_remembered():
         assert client.put("/api/player", json={"backhand": "one"}).json() == {"backhand": "one"}
         assert client.get("/api/player").json() == {"backhand": "one"}
         assert client.put("/api/player", json={"backhand": "two"}).json() == {"backhand": "two"}
+
+
+def test_a_groundstroke_can_be_removed_and_brought_back():
+    with TestClient(app) as client:
+        with SessionLocal() as session:
+            video = Video(original_filename="g.mp4", duration_s=10, fps=30, width=1280, height=720, size_bytes=1)
+            result = {**make_result("front", serves=0), "groundstrokes": [
+                {"number": 1, "kind": "backhand"}, {"number": 2, "kind": "forehand"}]}
+            analysis = Analysis(video=video, status="completed", stage="completed", progress=1.0, result=result)
+            session.add_all([video, analysis])
+            session.commit()
+            analysis_id = analysis.id
+
+        url = f"/api/analyses/{analysis_id}/strokes"
+        assert client.get(f"{url}/removed").json() == []
+        assert client.put(f"{url}/2/removed", json={"removed": True}).json() == [2]
+        assert client.get(f"{url}/removed").json() == [2]
+        assert client.put(f"{url}/2/removed", json={"removed": False}).json() == []
+        assert client.put(f"{url}/3/removed", json={"removed": True}).status_code == 404

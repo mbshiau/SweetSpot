@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.pipeline import overlay, quality, serve, video
+from app.pipeline import overlay, quality, serve, strokes, video
 from app.pipeline.pose import LM, NUM_LANDMARKS, PoseEstimator, PoseSequence, smooth
 
 log = logging.getLogger(__name__)
@@ -77,6 +77,11 @@ def run(inputs: PipelineInputs, estimator: PoseEstimator, progress: ProgressCall
     view = quality.classify_view(seq, frames)
     report = quality.assess(seq, stats, view, frames)
     analysis = serve.analyze_serves(seq, view["label"], segment)
+    hand = (analysis.get("handedness") or {}).get("side")
+    groundstrokes = strokes.find_groundstrokes(seq, hand, analysis["serves"], segment) if hand else []
+    if groundstrokes and not analysis["serves"]:
+        # A clip of groundstrokes: not finding a serve in it is expected, not a problem.
+        analysis["warnings"] = [w for w in analysis["warnings"] if not w.startswith("No serve")]
     if analysis["serves"]:
         # Re-assess quality on the serve itself, which is what the measurements depend on.
         first = analysis["serves"][0]
@@ -106,6 +111,7 @@ def run(inputs: PipelineInputs, estimator: PoseEstimator, progress: ProgressCall
         "detection_rate": round(float(seq.detected.mean()), 3),
         "quality": report,
         **analysis,
+        "groundstrokes": groundstrokes,
     }
 
 

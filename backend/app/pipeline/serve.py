@@ -72,8 +72,20 @@ WRIST_PEAK_TO_CONTACT_S = 0.033
 # waiting for the ball, for at least half of this window. After a real serve it is already down by then.
 CATCH_WINDOW_S = (0.1, 0.6)
 CATCH_HAND_UP_FRACTION = 0.5
-# Handedness: how many of each wrist's fastest moments above the head are compared (their median).
+# A serve's toss: in the lead-up to the swing (from 1.8 s to 0.15 s before it) the tossing hand is above the head
+# for at least this long (s; 0.7-0.85 s on 30 real serves by two players), the player nearly still (hips under this
+# speed, torso lengths a second; 0.3-1.4 on those serves). Of 90 overhead swings in groundstroke footage (high
+# follow-throughs, a scramble on the run), all but one had the free hand up under 0.2 s or were on the move.
+TOSS_WINDOW_S = (1.8, 0.15)
+TOSS_UP_S = 0.25
+TOSS_STILL_SPEED = 2.0
+# Handedness: how many of each wrist's fastest moments are compared (their mean).
 HANDEDNESS_PEAKS = 5
+# Hips moving faster than this (torso lengths a second) are not the player moving: a camera cut, or the tracker
+# switching to someone else.
+BODY_JUMP_SPEED = 8.0
+# A wrist further than this from its elbow, against the forearm's usual length in the clip, is a tracking glitch.
+MAX_FOREARM_STRETCH = 1.6
 
 
 @dataclass
@@ -135,22 +147,29 @@ def analyze_serves(seq: PoseSequence, view: str, segment: tuple[int, int] | None
 
 
 def _hitting_side(px: np.ndarray, seq: PoseSequence, scale: float, segment) -> dict:
-    """The hitting arm is the one whose wrist moves fastest above the head; the tossing arm, up there too, moves
-    much more slowly.
+    """The hitting arm is the one whose wrist moves fastest: in every stroke (a serve, a forehand or a backhand) the
+    racket hand swings faster than the other one.
 
-    Only speeds around moments the wrist is above the head count, and the fastest few (a second apart) are
-    averaged: a single tracking glitch (the two arms swapped for a frame, say, in a dark clip) can be far faster than
-    any real swing, and used to decide it alone.
+    The fastest few moments (a second apart) are averaged; frames where the wrist has jumped away from its elbow (a
+    tracking glitch: the two arms swapped for a frame, say, in a dark clip) and moments the whole body jumps (a camera
+    cut, or the tracker switching to someone else) are left out, as either can look faster than any real swing. Speeds are in the player's own size at each moment, which
+    changes as they move nearer or further, or the camera zooms.
     """
     lo, hi = segment or (0, seq.n)
-    radius = max(1, int(0.2 * seq.fps))
+    local = local_body_scale(seq)[lo:hi]
+    hips = (px[lo:hi, LM.LEFT_HIP] + px[lo:hi, LM.RIGHT_HIP]) / 2
+    body_speed = _filled(speed(hips, seq.fps) / local)
+    radius = max(1, int(0.1 * seq.fps))
+    jumped = np.convolve((np.nan_to_num(body_speed, nan=np.inf) > BODY_JUMP_SPEED).astype(float),
+                         np.ones(2 * radius + 1), "same") > 0
     gap = max(1, int(seq.fps))
     peaks = {}
     for name, side in (("left", LEFT), ("right", RIGHT)):
-        s = _median3(_filled(speed(px[lo:hi, side.wrist], seq.fps) / scale))
-        above = px[lo:hi, side.wrist, 1] < px[lo:hi, LM.NOSE, 1]
-        near_above = np.convolve(above.astype(float), np.ones(2 * radius + 1), "same") > 0
-        s = np.where(near_above & np.isfinite(s), s, 0.0)
+        wrist = px[lo:hi, side.wrist].copy()
+        forearm = np.linalg.norm(wrist - px[lo:hi, side.elbow], axis=1)
+        wrist[forearm > MAX_FOREARM_STRETCH * np.nanmedian(forearm)] = np.nan
+        s = _median3(_filled(speed(wrist, seq.fps) / local))
+        s = np.where(~jumped & np.isfinite(s), s, 0.0)
         top: list[float] = []
         taken = np.zeros(len(s), bool)
         for i in np.argsort(s)[::-1]:
@@ -159,7 +178,7 @@ def _hitting_side(px: np.ndarray, seq: PoseSequence, scale: float, segment) -> d
             if not taken[max(0, i - gap) : i + gap + 1].any():
                 top.append(float(s[i]))
             taken[i] = True
-        peaks[name] = float(np.median(top)) if top else 0.0
+        peaks[name] = float(np.mean(top)) if top else 0.0
     side = "right" if peaks["right"] >= peaks["left"] else "left"
     high, low = max(peaks.values()), min(peaks.values())
     certainty = 0.0 if high <= 0 else float(np.clip((high - low) / high * 2, 0.0, 1.0))
@@ -199,11 +218,27 @@ def _serve_peaks(px, seq: PoseSequence, hit: Side, toss: Side, wrist_speed: np.n
                 chosen.append(i)
         return sorted(chosen)
 
+    # A swing overhead without a toss first is not a serve: a smash, a high follow-through, a scramble.
+    local = local_body_scale(seq)
+    candidates = [c for c in candidates if _tossed_first(px, seq, toss, local, c[1])]
     is_caught = {i: _toss_caught(px, seq, toss, i) for _, i in candidates}
     serves = one_per_serve([c for c in candidates if not is_caught[c[1]]])
     caught = [i for i in one_per_serve([c for c in candidates if is_caught[c[1]]])
               if all(abs(i - j) >= min_separation for j in serves)]
     return serves, caught
+
+
+def _tossed_first(px, seq: PoseSequence, toss: Side, local: np.ndarray, peak: int) -> bool:
+    """Whether a swing was set up as a serve: the tossing hand above the head for a good part of the lead-up, while
+    the player stands nearly still (a smash or a scramble on the run can raise the free arm too, but on the move)."""
+    a, b = max(0, peak - int(TOSS_WINDOW_S[0] * seq.fps)), max(0, peak - int(TOSS_WINDOW_S[1] * seq.fps))
+    if b - a < 3:
+        return False
+    toss_y, nose_y = px[a:b, toss.wrist, 1], px[a:b, LM.NOSE, 1]
+    up_s = np.sum(np.nan_to_num(toss_y, nan=np.inf) < np.nan_to_num(nose_y, nan=-np.inf)) / seq.fps
+    hips = (px[a:b, LM.LEFT_HIP] + px[a:b, LM.RIGHT_HIP]) / 2
+    moving = np.nanmedian(speed(hips, seq.fps) / local[a:b]) if b - a > 1 else np.nan
+    return bool(up_s >= TOSS_UP_S and (not np.isfinite(moving) or moving <= TOSS_STILL_SPEED))
 
 
 def _toss_caught(px, seq: PoseSequence, toss: Side, peak: int) -> bool:

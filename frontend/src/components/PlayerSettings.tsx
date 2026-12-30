@@ -1,5 +1,4 @@
-import { useEffect, useState } from 'react'
-import { api, type Player } from '../api'
+import { usePlayer } from '../usePlayer'
 import { Card } from './ui'
 
 const BACKHANDS: { value: 'one' | 'two'; label: string }[] = [
@@ -7,20 +6,35 @@ const BACKHANDS: { value: 'one' | 'two'; label: string }[] = [
   { value: 'two', label: 'Two-handed' },
 ]
 
+/** One-handed or two-handed, with neither picked until the player picks. */
+export function BackhandPicker({ value, disabled, onChange }: {
+  value: 'one' | 'two' | null
+  disabled?: boolean
+  onChange: (backhand: 'one' | 'two') => void
+}) {
+  return (
+    <div role="radiogroup" aria-label="Your backhand" className="inline-flex shrink-0 rounded-lg border border-line bg-panel-2 p-0.5">
+      {BACKHANDS.map((b) => (
+        <button
+          key={b.value}
+          role="radio"
+          aria-checked={value === b.value}
+          disabled={disabled}
+          onClick={() => onChange(b.value)}
+          className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
+            value === b.value ? 'bg-accent text-on-accent' : 'text-soft hover:text-fg'
+          }`}
+        >
+          {b.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 /** The player's settings: their backhand, which has no default (it changes how backhands are measured). */
 export function PlayerSettings() {
-  const [player, setPlayer] = useState<Player | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    api.getPlayer().then(setPlayer, (e: Error) => setError(e.message))
-  }, [])
-
-  const choose = (backhand: 'one' | 'two') => {
-    setError(null)
-    api.setPlayer({ ...player, backhand }).then(setPlayer, (e: Error) => setError(e.message))
-  }
-
+  const { player, error, chooseBackhand } = usePlayer()
   const backhand = player?.backhand ?? null
   return (
     <Card title="Your game">
@@ -33,22 +47,7 @@ export function PlayerSettings() {
               : 'Not set yet. Choose one so your backhands can be measured: the two are measured differently.'}
           </p>
         </div>
-        <div role="radiogroup" aria-label="Your backhand" className="inline-flex rounded-lg border border-line bg-panel-2 p-0.5">
-          {BACKHANDS.map((b) => (
-            <button
-              key={b.value}
-              role="radio"
-              aria-checked={backhand === b.value}
-              disabled={!player}
-              onClick={() => choose(b.value)}
-              className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
-                backhand === b.value ? 'bg-accent text-on-accent' : 'text-soft hover:text-fg'
-              }`}
-            >
-              {b.label}
-            </button>
-          ))}
-        </div>
+        <BackhandPicker value={backhand} disabled={!player} onChange={chooseBackhand} />
       </div>
       {error && <p className="mt-2 text-xs text-low">{error}</p>}
     </Card>

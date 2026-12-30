@@ -1,7 +1,8 @@
+import json
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -151,6 +152,37 @@ def get_pose(analysis_id: str, session: Session = Depends(get_session)) -> FileR
     if analysis.status != "completed" or not path.exists():
         raise HTTPException(404, "Pose data is not ready yet.")
     return FileResponse(path, media_type="application/json")
+
+
+@router.get("/analyses/{analysis_id}/strokes/removed")
+def get_removed_strokes(analysis_id: str, session: Session = Depends(get_session)) -> list[int]:
+    """The groundstrokes the player removed (not groundstrokes: a volley, a scramble), by number."""
+    _get(session, analysis_id)
+    return _removed_strokes(analysis_id)
+
+
+@router.put("/analyses/{analysis_id}/strokes/{number}/removed")
+def set_stroke_removed(analysis_id: str, number: int, removed: bool = Body(..., embed=True),
+                       session: Session = Depends(get_session)) -> list[int]:
+    """Remove a groundstroke (removed: true) or bring it back (false); returns the removed numbers."""
+    analysis = _get(session, analysis_id)
+    numbers = {s["number"] for s in (analysis.result or {}).get("groundstrokes", [])}
+    if number not in numbers:
+        raise HTTPException(404, f"There is no groundstroke {number} in this analysis.")
+    current = set(_removed_strokes(analysis_id))
+    current = current | {number} if removed else current - {number}
+    path = storage.removed_strokes_path(analysis_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(sorted(current)))
+    return sorted(current)
+
+
+def _removed_strokes(analysis_id: str) -> list[int]:
+    path = storage.removed_strokes_path(analysis_id)
+    try:
+        return sorted(int(n) for n in json.loads(path.read_text()))
+    except (FileNotFoundError, ValueError, TypeError):
+        return []
 
 
 @router.get("/player", response_model=player.Player)

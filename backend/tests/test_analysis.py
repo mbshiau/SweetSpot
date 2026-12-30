@@ -108,6 +108,15 @@ def test_caught_toss_is_not_counted_as_a_serve():
     assert any("caught" in w for w in result["warnings"])
 
 
+def test_an_overhead_swing_without_a_toss_is_not_a_serve():
+    seq = make_sequence()
+    # The free hand stays down by the hip (a smash set up on the run, a high follow-through): no toss.
+    seq.xy[:, LM.LEFT_WRIST] = seq.xy[:, LM.LEFT_HIP] + np.array([0.0, 0.02])
+    seq.xy[:, LM.LEFT_ELBOW] = (seq.xy[:, LM.LEFT_SHOULDER] + seq.xy[:, LM.LEFT_HIP]) / 2
+    result = serve.analyze_serves(smooth(seq), "side")
+    assert result["serves"] == []
+
+
 def test_a_tracking_glitch_on_the_tossing_arm_does_not_flip_handedness():
     seq = make_sequence(duration=5.0)
     # After the serve, the tossing wrist jumps across the picture and back in one frame (low down, as when the

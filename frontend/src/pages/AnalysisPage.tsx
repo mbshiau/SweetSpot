@@ -8,6 +8,7 @@ import { buttonPrimary, buttonSecondary, formatTime } from '../format'
 import { VideoPlayer, type PlayerHandle } from '../components/VideoPlayer'
 import { useComparison } from '../useComparison'
 import { useBody } from '../useBody'
+import { GroundstrokesPanel } from '../components/GroundstrokesPanel'
 import { useServeDetail } from '../useServeDetail'
 
 // Landmark indices of each arm, for highlighting the hitting arm in the overlay.
@@ -111,6 +112,7 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
 }) {
   const result = analysis.result!
   const serve = result.serves[serveIndex] ?? null
+  const groundstrokes = result.groundstrokes ?? []
   const seek = (t: number) => player.current?.seek(t)
   const highlight = useMemo(() => (result.handedness ? ARM[result.handedness.side] : []), [result.handedness])
   const comparison = useComparison(analysis, serve)
@@ -128,7 +130,9 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <Link to="/dashboard" className="text-xs text-muted hover:text-fg">← Dashboard</Link>
-          <h1 className="mt-1 text-2xl font-semibold text-fg">Serve analysis</h1>
+          <h1 className="mt-1 text-2xl font-semibold text-fg">
+            {groundstrokes.length === 0 ? 'Serve analysis' : result.serves.length === 0 ? 'Groundstroke analysis' : 'Analysis'}
+          </h1>
           <p className="mt-1 text-sm text-muted">
             {analysis.video.original_filename}
             {result.handedness && ` · ${result.handedness.side}-handed`}
@@ -192,24 +196,30 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
           {serve && <PhaseStrip phases={serve.phases} current={time} onSeek={seek} />}
         </div>
 
-        {serve ? (
+        {serve || groundstrokes.length > 0 ? (
           <div className="space-y-4">
-            <ScoresPanel
-              analysisId={analysis.id}
-              serve={serve}
-              bodyKey={body.sources.own ? `${body.sources.own.meta.version ?? 0}-${body.sources.own.meta.hmr ? 'hmr' : ''}` : ''}
-              onSeek={seek}
-            />
+            {serve && (
+              <ScoresPanel
+                analysisId={analysis.id}
+                serve={serve}
+                bodyKey={body.sources.own ? `${body.sources.own.meta.version ?? 0}-${body.sources.own.meta.hmr ? 'hmr' : ''}` : ''}
+                onSeek={seek}
+              />
+            )}
+            {groundstrokes.length > 0 && (
+              <GroundstrokesPanel analysisId={analysis.id} strokes={groundstrokes} time={time} onSeek={seek} />
+            )}
           </div>
         ) : (
-          <Card title="No serve detected">
+          <Card title="No serve or groundstroke detected">
             <p className="text-sm text-soft">
               {analysis.segment ? (
-                <>There is no serve in the analysed part of this video, so nothing was measured. Analyse the whole video instead.</>
+                <>There is no serve, forehand or backhand in the analysed part of this video, so nothing was measured. Analyse the whole video instead.</>
               ) : (
                 <>
-                  SweetSpot could not find a serve in this video. Check that the whole serve, from the toss to the
-                  follow-through, is in the video and that you are fully in frame, then upload it again.
+                  SweetSpot could not find a serve, forehand or backhand in this video. Check that whole strokes,
+                  from the backswing (or the toss) to the follow-through, are in the video and that you are fully in
+                  frame, then upload it again.
                 </>
               )}
             </p>

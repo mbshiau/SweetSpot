@@ -164,7 +164,33 @@ export type AnalysisResult = {
   quality: Quality
   handedness: { side: 'left' | 'right'; confidence: Confidence } | null
   serves: ServeResult[]
+  /** Missing on analyses made before groundstrokes were looked for. */
+  groundstrokes?: Groundstroke[]
   warnings: string[]
+}
+
+/** A forehand or backhand: measured, not scored (there are no professional references for them yet). */
+export type Groundstroke = {
+  number: number
+  kind: 'forehand' | 'backhand'
+  label: string
+  start_time: number
+  contact_time: number
+  end_time: number
+  confidence: Confidence
+  metrics: StrokeMetric[]
+}
+
+export type StrokeMetric = {
+  key: string
+  label: string
+  value: number
+  unit: string
+  time: number
+  confidence: Confidence
+  description: string
+  /** Measured only for this kind of backhand; null for every stroke. */
+  backhand: 'one' | 'two' | null
 }
 
 export type AnalysisSummary = {
@@ -323,6 +349,13 @@ export const api = {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(player),
+    }),
+  getRemovedStrokes: (id: string) => request<number[]>(`/api/analyses/${id}/strokes/removed`),
+  setStrokeRemoved: (id: string, number: number, removed: boolean) =>
+    request<number[]>(`/api/analyses/${id}/strokes/${number}/removed`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ removed }),
     }),
   getServesDetail: (id: string) => request<{ serves: ServeDetail[] }>(`/api/analyses/${id}/serves/detail`),
   analyzeServe: (id: string, serve: number) =>

@@ -55,6 +55,11 @@ def body_dir(analysis_id: str) -> Path:
     return analysis_dir(analysis_id) / "body"
 
 
+def removed_strokes_path(analysis_id: str) -> Path:
+    """The groundstrokes the player has said are not groundstrokes (a volley, a scramble), by number."""
+    return analysis_dir(analysis_id) / "removed_strokes.json"
+
+
 def overlay_path(analysis_id: str) -> Path:
     return analysis_dir(analysis_id) / "overlay.mp4"
 
