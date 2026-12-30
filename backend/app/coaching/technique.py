@@ -193,6 +193,7 @@ def measure_power(j: Joints, phases: dict[str, float], hitting: str) -> dict[str
         arm_speed               the hitting elbow moving through the swing (torso lengths a second)
         elbow_extension_speed   the hitting elbow straightening on the way up to the ball (° a second)
         hand_speed              the hitting hand around contact (torso lengths a second)
+        hand_speed_mps          the same in metres a second, by the fitted body's size (only for racket speed)
 
     Speeds come from frame-to-frame differences, so they depend on the frame rate: the bodies are all built at the
     same rate (30 a second), which keeps a player and a pro comparable, though true peaks between frames are missed.
@@ -243,5 +244,8 @@ def measure_power(j: Joints, phases: dict[str, float], hitting: str) -> dict[str
     elbow = _angle(at[h + "s"], at[h + "e"], at[h + "w"])
     i_bent = i_load + int(np.argmin(elbow[i_load:ic + 1]))
     out["elbow_extension_speed"] = peak(rate(elbow), i_bent, i_end)
-    out["hand_speed"] = peak(np.linalg.norm(rate(at[h + "w"]), axis=-1) / torso, _index(t, contact - 0.2), i_end)
+    hand = np.linalg.norm(rate(at[h + "w"]), axis=-1)
+    out["hand_speed"] = peak(hand / torso, _index(t, contact - 0.2), i_end)
+    # In metres a second, by the body's own size (not scored: it sets racket speed, with the racket's whip).
+    out["hand_speed_mps"] = peak(hand, _index(t, contact - 0.2), i_end)
     return out

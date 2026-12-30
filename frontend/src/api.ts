@@ -105,6 +105,8 @@ export type ScoreCategory = {
   label: string
   score: number | null
   confidence: Level | null
+  /** Why the confidence is below high, in a sentence or two. */
+  confidence_reason?: string | null
   items: ScoreItem[]
   /** The measurement that most holds the score down, when one does. */
   focus: string | null
@@ -315,13 +317,6 @@ export const api = {
   listReferences: () => request<Reference[]>('/api/references'),
   getReference: (id: string) => request<ReferenceDetail>(`/api/references/${id}`).then(withoutRecovery),
   referencePose3dUrl: (id: string) => `/api/references/${id}/pose3d`,
-  setReference: (id: string, name: string) =>
-    request<Reference>(`/api/analyses/${id}/reference`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
-    }),
-  removeReference: (id: string) => request<void>(`/api/analyses/${id}/reference`, { method: 'DELETE' }),
   pose3dUrl: (id: string) => `/api/analyses/${id}/pose3d`,
   videoUrl: (id: string) => `/api/analyses/${id}/video`,
   overlayUrl: (id: string) => `/api/analyses/${id}/overlay`,

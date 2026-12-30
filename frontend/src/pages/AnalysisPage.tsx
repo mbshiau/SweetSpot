@@ -6,7 +6,6 @@ import { Card, ProgressBar } from '../components/ui'
 import { ScoresPanel } from '../components/ScoresPanel'
 import { buttonPrimary, buttonSecondary, formatTime } from '../format'
 import { VideoPlayer, type PlayerHandle } from '../components/VideoPlayer'
-import { ReferenceControl } from '../components/ComparePanel'
 import { useComparison } from '../useComparison'
 import { useBody } from '../useBody'
 
@@ -129,7 +128,6 @@ function Results({ analysis, pose, serveIndex, setServeIndex, time, setTime, pla
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <ReferenceControl analysis={analysis} onChange={comparison.reload} />
           <a href={api.overlayUrl(analysis.id)} className={buttonSecondary} download>
             Download annotated video
           </a>

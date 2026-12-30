@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from app import pro_library
+from app.coaching import racket as racket_mod
 from app.coaching import technique
 
 REFERENCE_PLAYER = "Carlos Alcaraz"
@@ -161,7 +162,7 @@ RACKET_WHIP = Category(
 )
 RACKET_SPEED = Category(
     "racket_speed", "Racket speed",
-    "How fast the racket tip moves at its quickest, around contact, measured along the picture.",
+    "Your racket whip times your hand's speed in 3D: how fast the racket tip moves at its quickest, around contact.",
     ("Racket speed adds up the whole chain: work on its weakest link first.",
      "A relaxed grip and arm let the racket whip through faster than a tight one."),
 )
@@ -174,9 +175,15 @@ RACKET_MEASURES: dict[str, Measure] = {
     "racket_whip": Measure("racket_whip", "Racket tip over hand, at their quickest", "×", "more", 0),
     "racket_speed": Measure("racket_speed", "Racket tip, at its quickest", "km/h", "more", 0),
 }
+RACKET_ROUGH = {
+    "racket_speed": "Rough estimate, likely reading low. At {fps:.0f} fps the racket moves about a metre between "
+                    "frames, so its quickest moment is missed, and the 3D body smooths the hand's speed too. Good "
+                    "for comparing your own serves; record in slow motion (60 fps or more) for a true figure.",
+    "racket_whip": "Rough estimate. At {fps:.0f} fps the racket's quickest moment falls between frames. Record in "
+                   "slow motion (60 fps or more) for a true figure.",
+}
 RACKET_NOTES = {
-    "slow_video": "Record in slow motion (60 fps or more) to measure this: at {fps:.0f} fps the racket blurs and its "
-                  "quickest moment falls between frames.",
+    "slow_video": "This clip is {fps:.0f} fps: record at 30 fps or more (slow motion is best) to measure this.",
     "pending": "Finding the racket in the video…",
     "failed": "The racket couldn't be followed through contact in this clip.",
     "unavailable": "Racket tracking isn't set up on this server.",
@@ -297,6 +304,10 @@ def score_serve(serve: dict, result: dict, body_folder: Path, pose3d: Path, body
         return None
 
     confidence = "high" if source == "body" and body_meta and body_meta.get("hmr") else "moderate"
+    confidence_reason = None if confidence == "high" else (
+        "Measured from the quick 3D body: the detailed one (HMR) isn't ready or isn't set up, so values may be "
+        "a little off." if source == "body" else
+        "Measured from the 3D pose of one camera, which guesses depth loosely: values may be well off.")
 
     def category(cat: Category, measures: dict[str, Measure], values: dict[str, dict],
                  against: dict[str, float] = ref, ref_name: str | None = None, missing: str | None = None) -> dict:
@@ -310,13 +321,14 @@ def score_serve(serve: dict, result: dict, body_folder: Path, pose3d: Path, body
                 "key": mkey, "label": m.label, "unit": m.unit_name, "value": round(own_m["value"], 3),
                 "ref_value": round(against[mkey], 3), "ref_name": ref_name, "better": m.better,
                 "time": own_m["time"], "score": score_measure(own_m["value"], against[mkey], m),
-                "detail": _detail(mkey, own_m),
+                "detail": own_m.get("detail") or _detail(mkey, own_m),
             })
         if not items:
-            return {**about, "score": None, "confidence": None, "items": [], "focus": None,
+            return {**about, "score": None, "confidence": None, "confidence_reason": None, "items": [], "focus": None,
                     "note": missing or "Could not be measured on this serve."}
         worst = min(items, key=lambda i: i["score"])
         return {**about, "score": round(sum(i["score"] for i in items) / len(items)), "confidence": confidence,
+                "confidence_reason": confidence_reason,
                 "items": items, "focus": worst["key"] if worst["score"] < 75 else None, "note": None}
 
     categories = [category(cat, MEASURES, measured) for cat in CATEGORIES]
@@ -324,15 +336,28 @@ def score_serve(serve: dict, result: dict, body_folder: Path, pose3d: Path, body
     if source == "body":
         speeds = technique.measure_power(own, _phases(serve), hitting)
         racket = racket or {"status": "unavailable"}
-        values = dict(racket.get("values") or {})
-        if "racket_speed" in values:
-            values["racket_speed"] = {**values["racket_speed"], "value": values["racket_speed"]["value"] * 3.6}
+        fps = float(racket.get("fps") or 0)
+        found = racket.get("values") or {}
+        values = {}
+        if "racket_whip" in found:
+            whip, hand_mps = found["racket_whip"], speeds.get("hand_speed_mps")
+            values["racket_whip"] = whip
+            if hand_mps:
+                rough = f" · rough at {fps:.0f} fps" if fps < racket_mod.ROUGH_BELOW_FPS else ""
+                values["racket_speed"] = {"value": whip["value"] * hand_mps["value"] * 3.6, "time": whip["time"],
+                                          "detail": f"Whip {whip['value']:.1f}× × hand {hand_mps['value'] * 3.6:.0f} "
+                                                    f"km/h in 3D{rough}"}
         state = racket["status"]
         if state == "ready" and not values:
             state = "failed"
-        missing = RACKET_NOTES.get(state, RACKET_NOTES["failed"]).format(fps=racket.get("fps") or 0)
+        missing = RACKET_NOTES.get(state, RACKET_NOTES["failed"]).format(fps=fps)
         racket_rows = {cat.key: category(cat, RACKET_MEASURES, values, RACKET_REFERENCE, "Elite", missing)
                        for cat in (RACKET_WHIP, RACKET_SPEED)}
+        if fps < racket_mod.ROUGH_BELOW_FPS:
+            for row in racket_rows.values():
+                if row["score"] is not None:
+                    row["confidence"] = "low"
+                    row["confidence_reason"] = RACKET_ROUGH[row["key"]].format(fps=fps)
         links = [category(cat, POWER_MEASURES, speeds) for cat in CHAIN] + [racket_rows["racket_whip"]]
         hand = category(HAND, POWER_MEASURES, speeds)
         chain_scores = [c["score"] for c in links if c["score"] is not None]

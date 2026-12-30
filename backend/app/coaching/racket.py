@@ -9,8 +9,10 @@ Whip is how many times faster the racket tip moves than the hitting hand, at the
 turning the racket over at the end of the chain. Measured in the same picture, so the scale and most of the
 direction error cancel out.
 
-The racket moves about a metre between frames near contact at 30 frames a second, so its quickest moment is mostly
-missed and the box smears: both are measured only from video of 50 frames a second or more (a phone's slow motion).
+The racket moves about a metre between frames near contact at 30 frames a second, so its quickest moment falls
+between frames and the box smears: the on-screen speed reads well low. Racket speed is therefore taken as whip (a
+ratio, which mostly survives both) times the hand's speed in 3D from the fitted body; the on-screen speed is kept as
+a check. Below 60 frames a second both are marked rough; below MIN_FPS they are not measured.
 
 Runs in the background, one serve at a time and after HMR (it shares HMR's environment and queue), and needs the
 detector's weights in that environment's torch cache.
@@ -31,8 +33,9 @@ log = logging.getLogger(__name__)
 
 SCRIPT = BACKEND_DIR / "scripts" / "racket_track.py"
 WEIGHTS = "fasterrcnn_resnet50_fpn_v2_coco-dd69338a.pth"
-# Slower video is not read: the racket blurs and its quickest moment falls between frames.
-MIN_FPS = 50
+# Slower video is not read at all; below ROUGH_BELOW_FPS the measures are marked rough.
+MIN_FPS = 24
+ROUGH_BELOW_FPS = 55
 RACKET_M = 0.685
 # The stretch read: from the trophy position (where the racket lies still and big, for the scale) to just after
 # contact.
@@ -62,9 +65,14 @@ def _failed_path(pose2d: Path, serve: int) -> Path:
     return pose2d.with_name(f"racket_serve_{serve}.failed")
 
 
+def contact_time(serve: dict) -> float | None:
+    times = {p["key"]: p["time"] for p in serve.get("phases") or []}
+    return serve.get("contact_time", times.get("contact"))
+
+
 def window(serve: dict) -> tuple[float, float]:
     times = {p["key"]: p["time"] for p in serve["phases"]}
-    contact = serve["contact_time"]
+    contact = contact_time(serve)
     return max(0.0, times.get("trophy", contact - 0.6) - BEFORE_TROPHY_S), contact + AFTER_CONTACT_S
 
 
@@ -84,6 +92,8 @@ def status(key: str, pose2d: Path, serve: int, fps: float) -> str:
 def enqueue(key: str, video: Path, pose2d: Path, serve: dict, hand: str, fps: float) -> None:
     """Find the racket through the serve in the background, unless that is done, under way or not possible."""
     if status(key, pose2d, serve["number"], fps) != "pending":
+        return
+    if contact_time(serve) is None or not video.exists() or not pose2d.exists():
         return
     with hmr._lock:
         if key in _pending:
@@ -116,7 +126,7 @@ def _run(key: str, video: Path, pose2d: Path, serve: dict, hand: str) -> None:
 
 
 def measure(track: dict, pose2d: dict, contact: float) -> dict | None:
-    """Racket speed (m/s, along the picture) and whip (racket tip speed over hand speed) at their quickest around
+    """Racket speed on screen (m/s, along the picture: a check, see the module notes) and whip (racket tip speed over hand speed) at their quickest around
     contact, each {"value", "time"}; None when the racket was not found often enough there."""
     fps = float(track["fps"])
     frames = track["frames"]
@@ -164,7 +174,7 @@ def measure(track: dict, pose2d: dict, contact: float) -> dict | None:
     i_tip = np.flatnonzero(near)[np.nanargmax(tip_speed[near])]
     i_hand = np.flatnonzero(near)[np.nanargmax(hand_speed[near])]
     return {
-        "racket_speed": {"value": float(tip_speed[i_tip] * metres_per_px), "time": float(t[i_tip])},
+        "racket_speed_2d": {"value": float(tip_speed[i_tip] * metres_per_px), "time": float(t[i_tip])},
         "racket_whip": {"value": float(tip_speed[i_tip] / hand_speed[i_hand]), "time": float(t[i_tip])},
     }
 
@@ -182,5 +192,5 @@ def info(key: str, video: Path, pose2d: Path, serve: dict, hand: str, fps: float
     values = None
     if state == "ready":
         track = load(pose2d, serve["number"])
-        values = measure(track, json.loads(pose2d.read_text()), serve["contact_time"]) if track else None
+        values = measure(track, json.loads(pose2d.read_text()), contact_time(serve)) if track else None
     return {"status": state, "fps": fps, "values": values}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { api, type ScoreCategory, type Scores, type ServeResult } from '../api'
-import { formatTime } from '../format'
-import { Card, ConfidenceBadge } from './ui'
+import { api, type Level, type ScoreCategory, type Scores, type ServeResult } from '../api'
+import { capitalize, formatTime } from '../format'
+import { Badge, Card } from './ui'
 
 /** The score scale's colour steps: below the first score it is red, above the last green. */
 const STEPS: [number, string][] = [
@@ -18,6 +18,31 @@ function scoreColour(score: number): string {
   if (i === -1) return STEPS[STEPS.length - 1][1]
   const [[a, from], [b, to]] = [STEPS[i - 1], STEPS[i]]
   return `color-mix(in oklch, ${to} ${Math.round(((score - a) / (b - a)) * 100)}%, ${from})`
+}
+
+/** A confidence flag on a score row; hovering it says why, and opening the row says so too. */
+function ConfidenceFlag({ level, reason }: { level: Level; reason?: string | null }) {
+  return (
+    <span className="group relative ml-2 inline-block align-middle">
+      <Badge level={level}>
+        {level === 'low' ? 'Rough' : capitalize(level)}
+        {reason && (
+          <svg viewBox="0 0 16 16" className="size-3 opacity-70" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden>
+            <circle cx="8" cy="8" r="6.25" />
+            <path d="M8 7.25v3.5M8 5.1v.01" strokeLinecap="round" />
+          </svg>
+        )}
+      </Badge>
+      {reason && (
+        <span
+          role="tooltip"
+          className="pointer-events-none absolute left-0 top-full z-20 mt-1.5 w-64 rounded-lg border border-line bg-panel px-3 py-2 text-xs font-normal leading-relaxed text-soft opacity-0 shadow-lg transition-opacity group-hover:opacity-100"
+        >
+          {reason}
+        </span>
+      )}
+    </span>
+  )
 }
 
 function format(value: number, unit: string): string {
@@ -162,7 +187,7 @@ function CategoryRow({ category: c, refName, open, onToggle, onSeek }: {
       >
         <span className="text-sm text-fg">
           {c.label}
-          {c.confidence && c.confidence !== 'high' && <span className="ml-2 align-middle"><ConfidenceBadge level={c.confidence} short /></span>}
+          {c.confidence && c.confidence !== 'high' && <ConfidenceFlag level={c.confidence} reason={c.confidence_reason} />}
           {c.score === null && c.note && <span className="mt-0.5 block text-xs text-muted">{c.note}</span>}
         </span>
         <ScoreBar score={c.score} />
@@ -172,6 +197,11 @@ function CategoryRow({ category: c, refName, open, onToggle, onSeek }: {
       </button>
       {open && (
         <div className="mb-3 space-y-4 rounded-lg bg-panel-2 p-4 text-sm">
+          {c.confidence && c.confidence !== 'high' && c.confidence_reason && (
+            <p className={`rounded-md px-3 py-2 text-xs ring-1 ${c.confidence === 'low' ? 'bg-low/10 text-low ring-low/20' : 'bg-moderate/10 text-moderate ring-moderate/20'}`}>
+              {c.confidence_reason}
+            </p>
+          )}
           {c.items.length > 0 && (
             <section>
               <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted">Your serve</h4>

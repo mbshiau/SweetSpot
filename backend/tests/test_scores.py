@@ -99,7 +99,7 @@ def test_power_reads_how_fast_each_link_moves_at_its_quickest():
     # The front knee opens 65° over 0.7 s.
     assert p["bend_and_snap_speed"]["value"] == pytest.approx(65 / 0.7, abs=8)
     assert set(p) == {"knee_drive", "bend_and_snap_speed", "body_twist_speed", "arm_speed",
-                      "elbow_extension_speed", "hand_speed"}
+                      "elbow_extension_speed", "hand_speed", "hand_speed_mps"}
 
 
 def test_power_needs_the_fitted_body():
@@ -134,7 +134,7 @@ def test_racket_speed_and_whip_come_from_the_tip_against_the_hand():
     assert m["racket_whip"]["value"] == pytest.approx(4.0, rel=0.15)
     # 200 px is a 68.5 cm racket lying across the picture.
     metres_per_px = racket.RACKET_M / 200
-    assert m["racket_speed"]["value"] == pytest.approx(4000 * metres_per_px, rel=0.2)
+    assert m["racket_speed_2d"]["value"] == pytest.approx(4000 * metres_per_px, rel=0.2)
 
 
 def test_the_racket_must_be_found_through_contact():
@@ -145,5 +145,21 @@ def test_the_racket_must_be_found_through_contact():
     assert racket.measure(track, pose, 1.0) is None
 
 
-def test_racket_rows_explain_slow_video(tmp_path):
-    assert racket.status("k", tmp_path / "pose.json", 1, 29.97) == "slow_video"
+def test_racket_is_measured_from_ordinary_video_but_not_very_slow_video(tmp_path):
+    assert racket.status("k", tmp_path / "pose.json", 1, 15) == "slow_video"
+    assert racket.status("k", tmp_path / "pose.json", 1, 29.97) != "slow_video"
+
+
+@needs_body_model
+def test_racket_speed_is_whip_times_hand_speed_in_3d_and_rough_at_30_fps():
+    pro, folder, serve = scores._pro_serves()[0]
+    whip = {"value": 3.0, "time": serve["contact_time"]}
+    result = scores.score_serve(serve, pro["result"], folder / "body", folder / "pose3d.json",
+                                service.meta(folder / "body", serve["number"]),
+                                {"status": "ready", "fps": 30.0, "values": {"racket_whip": whip}})
+    power = result["power"]
+    item = power["racket"]["items"][0]
+    hand_kmh = float(item["detail"].split("hand ")[1].split(" km/h")[0])
+    assert item["value"] == pytest.approx(3.0 * hand_kmh, rel=0.01)
+    assert power["racket"]["confidence"] == "low" and "rough" in item["detail"]
+    assert power["chain"]["children"][-1]["score"] == 100

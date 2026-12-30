@@ -17,7 +17,6 @@ export function useComparison(analysis: Analysis, serve: ServeResult | null) {
   // Goes up each time you pick a reference yourself, so the player can open the 3D view.
   const [picked, setPicked] = useState(0)
 
-  const reload = () => api.listReferences().then(setReferences, () => setReferences([]))
   useEffect(() => {
     // Open on the first built-in pro, so the comparison is there without choosing anything.
     api.listReferences().then((refs) => {
@@ -63,7 +62,7 @@ export function useComparison(analysis: Analysis, serve: ServeResult | null) {
   }
 
   return {
-    references, reload, reference, referenceId, choose, refAnalysis: loaded, refServe, refServeIndex,
+    references, reference, referenceId, choose, refAnalysis: loaded, refServe, refServeIndex,
     setRefServeIndex, spec, picked,
   }
 }
